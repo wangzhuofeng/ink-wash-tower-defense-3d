@@ -2,6 +2,9 @@ import { ATMOSPHERE_PRESETS } from '../game/atmosphere';
 import { GameEngine } from '../game/GameEngine';
 import { MAP_DEFINITIONS, MAP_ORDER } from '../game/maps';
 import {
+  DIFFICULTY_CONFIGS,
+  DIFFICULTY_ORDER,
+  DifficultyId,
   ENEMY_CONFIGS,
   GameSnapshot,
   MapId,
@@ -46,7 +49,9 @@ export class HudController {
   private speedBtn!: HTMLButtonElement;
   private pauseBtn!: HTMLButtonElement;
   private mapBtn!: HTMLButtonElement;
+  private difficultyBtn!: HTMLButtonElement;
   private stageSelectBackdropEl!: HTMLElement;
+  private stageDiffHintEl!: HTMLElement;
   private stageCloseBtn!: HTMLButtonElement;
   private atmosphereBtn!: HTMLButtonElement;
   private qualityBtn!: HTMLButtonElement;
@@ -124,15 +129,18 @@ export class HudController {
       : `本波 ${totalWaveCount} 妖`;
 
     // Live formula readout in Codex drawer
+    const diffCfg = DIFFICULTY_CONFIGS[state.difficulty];
     this.codexFormulaEl.innerHTML = `
       <div class="formula-grid">
+        <div><span>当前难度</span><strong>${diffCfg.name} · ${diffCfg.tierLabel}</strong></div>
+        <div><span>赏银倍率</span><strong>${Math.round(diffCfg.goldMultiplier * 100)}%</strong></div>
         <div><span>当前波次</span><strong>第 ${wave.waveNumber} 波</strong></div>
         <div><span>本波妖数</span><strong>${totalWaveCount} 只</strong></div>
         <div><span>气血倍率</span><strong>×${wave.hpMultiplier.toFixed(2)}</strong></div>
         <div><span>移速倍率</span><strong>×${wave.speedMultiplier.toFixed(2)}</strong></div>
       </div>
       <p class="formula-note">
-        无尽公式随波次持续推演：气血复利递增、数量平滑增至 64 封顶、每 5 波为「大阵」总攻（过关修缮城防 +1）。妖魔气血降至 1/3 以下将进入「重伤流血」：移速降低 35% 并持续失血，可与寒玉冰阁减速叠加。
+        无尽公式随波次持续推演：气血复利递增、数量平滑增至 64 封顶、每 5 波为「大阵」总攻（过关修缮城防 +1）。难度主要调节初始银两与杀敌/清波赏银倍率。
       </p>
     `;
 
@@ -161,6 +169,18 @@ export class HudController {
     const mapDef = MAP_DEFINITIONS[state.mapId];
     this.mapBtn.textContent = `选关·${mapDef.name.slice(0, 2)}`;
     this.mapBtn.classList.toggle('active', this.showStageSelect);
+    this.difficultyBtn.textContent = `难度·${diffCfg.name}`;
+    this.difficultyBtn.dataset.diff = state.difficulty;
+    this.difficultyBtn.title = `当前难度：${diffCfg.name}（${diffCfg.tierLabel}）· ${diffCfg.summary}\n点击循环切换：惬意 / 问道 / 修罗`;
+    this.stageDiffHintEl.textContent = `${diffCfg.summary}`;
+    this.stageSelectBackdropEl
+      .querySelectorAll<HTMLElement>('[data-select-difficulty]')
+      .forEach((el) => {
+        el.classList.toggle(
+          'active',
+          el.dataset.selectDifficulty === state.difficulty
+        );
+      });
     this.stageCloseBtn.style.display = this.hasEnteredGame ? 'inline-flex' : 'none';
     this.stageSelectBackdropEl
       .querySelectorAll<HTMLElement>('[data-select-map]')
@@ -228,7 +248,7 @@ export class HudController {
           : state.bestWave > 0
             ? `（历史最高：守住 ${state.bestWave} 波）`
             : '';
-      this.modalBodyEl.textContent = `妖潮于第 ${state.waveNumber} 波攻破城门，本局共守住 ${state.wavesCleared} 波、斩妖 ${state.kills} 只${recordNote}。调整四类古塔阵型，继续冲击更高波次！`;
+      this.modalBodyEl.textContent = `妖潮于第 ${state.waveNumber} 波攻破城门，本局（${diffCfg.name}·${diffCfg.tierLabel}）共守住 ${state.wavesCleared} 波、斩妖 ${state.kills} 只${recordNote}。调整四类古塔阵型，继续冲击更高波次！`;
     } else {
       this.modalEl.classList.remove('visible');
     }
@@ -370,6 +390,15 @@ export class HudController {
         </button>`;
     }).join('');
 
+    const difficultyBtnsHtml = DIFFICULTY_ORDER.map((id) => {
+      const d = DIFFICULTY_CONFIGS[id];
+      return `
+        <button class="diff-tab ${id}" data-select-difficulty="${id}" title="${d.summary}">
+          <span class="diff-seal">${d.sealText}</span>
+          <span class="diff-label">${d.name}<em>${d.tierLabel}</em></span>
+        </button>`;
+    }).join('');
+
     this.root.innerHTML = `
       <div class="ink-atmosphere-overlay" data-ref="atmoOverlay" data-atmo="dawn" data-quality="high">
         <div class="xuan-paper-grain"></div>
@@ -416,6 +445,7 @@ export class HudController {
         <div class="hud-controls ink-panel">
           <button class="ink-btn seal-btn" data-ref="startWave">击鼓开阵</button>
           <button class="ink-btn map-trigger-btn" data-ref="mapBtn" data-action="openStageSelect" title="打开山河舆图切换关卡">选关·溪桥</button>
+          <button class="ink-btn diff-hud-btn" data-ref="difficultyBtn" data-diff="normal" title="点击切换难度">难度·问道</button>
           <button class="ink-btn" data-ref="autoWave" title="清剿一波后自动倒计时进入下一波">连波关</button>
           <button class="ink-btn" data-ref="speed" title="循环切换 1× / 1.25× / 1.5× / 2×">1× 速</button>
           <button class="ink-btn" data-ref="pause">暂停</button>
@@ -452,7 +482,15 @@ export class HudController {
                 <p>择一古风名胜战场布防，支持 360° 自由环视与无尽妖潮挑战</p>
               </div>
             </div>
-            <button class="icon-close stage-close" data-ref="stageClose" data-action="closeStageSelect" title="返回战场">✕</button>
+            <div class="stage-header-right">
+              <div class="difficulty-picker">
+                <div class="difficulty-bar" role="radiogroup" aria-label="难度选择">
+                  ${difficultyBtnsHtml}
+                </div>
+                <div class="difficulty-hint" data-ref="stageDiffHint">初始 200 银 · 标准赏银</div>
+              </div>
+              <button class="icon-close stage-close" data-ref="stageClose" data-action="closeStageSelect" title="返回战场">✕</button>
+            </div>
           </div>
           <div class="stage-scroll-row">
             ${stageCardsHtml}
@@ -527,7 +565,9 @@ export class HudController {
     this.speedBtn = this.q('[data-ref="speed"]') as HTMLButtonElement;
     this.pauseBtn = this.q('[data-ref="pause"]') as HTMLButtonElement;
     this.mapBtn = this.q('[data-ref="mapBtn"]') as HTMLButtonElement;
+    this.difficultyBtn = this.q('[data-ref="difficultyBtn"]') as HTMLButtonElement;
     this.stageSelectBackdropEl = this.q('[data-ref="stageSelectBackdrop"]');
+    this.stageDiffHintEl = this.q('[data-ref="stageDiffHint"]');
     this.stageCloseBtn = this.q('[data-ref="stageClose"]') as HTMLButtonElement;
     this.atmosphereBtn = this.q('[data-ref="atmosphere"]') as HTMLButtonElement;
     this.qualityBtn = this.q('[data-ref="quality"]') as HTMLButtonElement;
@@ -559,6 +599,9 @@ export class HudController {
     );
     this.speedBtn.addEventListener('click', () => this.engine?.toggleSpeed());
     this.pauseBtn.addEventListener('click', () => this.engine?.togglePause());
+    this.difficultyBtn.addEventListener('click', () =>
+      this.engine?.cycleDifficulty()
+    );
     this.atmosphereBtn.addEventListener('click', () =>
       this.engine?.cycleAtmosphereMode()
     );
@@ -584,6 +627,16 @@ export class HudController {
       // Allow clicking outside modal to close if already entered a stage
       if (e.target === this.stageSelectBackdropEl && this.hasEnteredGame) {
         this.setStageSelectVisible(false);
+        return;
+      }
+
+      const diffTarget = (e.target as HTMLElement).closest(
+        '[data-select-difficulty]'
+      ) as HTMLElement | null;
+      if (diffTarget && diffTarget.dataset.selectDifficulty) {
+        this.engine?.setDifficulty(
+          diffTarget.dataset.selectDifficulty as DifficultyId
+        );
         return;
       }
 

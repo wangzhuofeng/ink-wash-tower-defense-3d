@@ -32,13 +32,15 @@ import {
 import {
   AtmosphereId,
   AtmosphereMode,
+  DIFFICULTY_CONFIGS,
+  DIFFICULTY_ORDER,
+  DifficultyId,
   ENEMY_CONFIGS,
   EnemyType,
   GAME_SPEED_STEPS,
   GameSnapshot,
   GameSpeed,
   GraphicsQuality,
-  INITIAL_GOLD,
   INITIAL_LIVES,
   MapId,
   ScrollBannerEvent,
@@ -159,6 +161,7 @@ export class GameEngine {
   private readonly rimLight: THREE.DirectionalLight;
 
   private mapId: MapId = 'valley';
+  private difficulty: DifficultyId = 'normal';
   private atmosphereMode: AtmosphereMode = 'auto';
   private activeAtmosphere: AtmosphereId = 'dawn';
   private readonly currentAtmo: InterpolatedAtmosphere = createAtmosphereState('dawn');
@@ -190,12 +193,12 @@ export class GameEngine {
   } | null = null;
 
   // Game state
-  private gold = INITIAL_GOLD;
+  private gold = DIFFICULTY_CONFIGS.normal.initialGold;
   private lives = INITIAL_LIVES;
   private waveNumber = 1; // 1-based current/next wave
   private wavesCleared = 0;
   private bestWave = 0;
-  private currentWaveDef: WaveDefinition = generateWaveDefinition(1);
+  private currentWaveDef: WaveDefinition = generateWaveDefinition(1, 'normal');
   private waveActive = false;
   private waveElapsed = 0;
   private autoWave = false;
@@ -335,12 +338,35 @@ export class GameEngine {
     this.ghostGroup.visible = false;
     this.scene.add(this.ghostGroup);
 
-    // 8. Load persisted best wave record, bind listeners & start loop
+    // 8. Load persisted difficulty & best wave record, bind listeners & start loop
+    this.difficulty = this.loadDifficulty();
+    this.gold = DIFFICULTY_CONFIGS[this.difficulty].initialGold;
+    this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
     this.bestWave = this.loadBestWave();
     this.bindEvents();
     this.emitState();
     this.lastFrameTime = performance.now();
     this.loop();
+  }
+
+  private loadDifficulty(): DifficultyId {
+    try {
+      const saved = window.localStorage.getItem('ink_td_difficulty');
+      if (saved === 'easy' || saved === 'normal' || saved === 'hard') {
+        return saved;
+      }
+      return 'normal';
+    } catch {
+      return 'normal';
+    }
+  }
+
+  private saveDifficulty(diff: DifficultyId): void {
+    try {
+      window.localStorage.setItem('ink_td_difficulty', diff);
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
   }
 
   private loadBestWave(): number {
@@ -634,6 +660,36 @@ export class GameEngine {
     this.emitState();
   }
 
+  public setDifficulty(nextDiff: DifficultyId): void {
+    if (nextDiff === this.difficulty) return;
+    this.difficulty = nextDiff;
+    this.saveDifficulty(nextDiff);
+    const cfg = DIFFICULTY_CONFIGS[nextDiff];
+
+    if (this.status === 'ready' && this.towers.length === 0) {
+      this.gold = cfg.initialGold;
+      this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
+      this.callbacks.onNotice(
+        `难度已设为「${cfg.name} · ${cfg.tierLabel}」（${cfg.summary}）`,
+        'info'
+      );
+      this.emitState();
+      return;
+    }
+
+    this.restartGame();
+    this.callbacks.onNotice(
+      `已切换至「${cfg.name} · ${cfg.tierLabel}」难度并重整军饷（${cfg.summary}）`,
+      'info'
+    );
+  }
+
+  public cycleDifficulty(): void {
+    const idx = DIFFICULTY_ORDER.indexOf(this.difficulty);
+    const nextDiff = DIFFICULTY_ORDER[(idx + 1) % DIFFICULTY_ORDER.length];
+    this.setDifficulty(nextDiff);
+  }
+
   public selectMap(nextMapId: MapId): void {
     if (nextMapId === this.mapId && this.status === 'ready') return;
     this.mapId = nextMapId;
@@ -651,11 +707,11 @@ export class GameEngine {
 
     this.mountMapGeometry(nextMapId);
 
-    this.gold = INITIAL_GOLD;
+    this.gold = DIFFICULTY_CONFIGS[this.difficulty].initialGold;
     this.lives = INITIAL_LIVES;
     this.waveNumber = 1;
     this.wavesCleared = 0;
-    this.currentWaveDef = generateWaveDefinition(1);
+    this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
     this.waveActive = false;
     this.waveElapsed = 0;
     this.autoWaveTimer = null;
@@ -718,11 +774,11 @@ export class GameEngine {
     this.spawnQueue.length = 0;
     this.effects.clearDynamic();
 
-    this.gold = INITIAL_GOLD;
+    this.gold = DIFFICULTY_CONFIGS[this.difficulty].initialGold;
     this.lives = INITIAL_LIVES;
     this.waveNumber = 1;
     this.wavesCleared = 0;
-    this.currentWaveDef = generateWaveDefinition(1);
+    this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
     this.waveActive = false;
     this.waveElapsed = 0;
     this.autoWaveTimer = null;
@@ -1273,7 +1329,7 @@ export class GameEngine {
 
       this.waveActive = false;
       this.waveNumber += 1;
-      this.currentWaveDef = generateWaveDefinition(this.waveNumber);
+      this.currentWaveDef = generateWaveDefinition(this.waveNumber, this.difficulty);
       this.autoWaveTimer = this.autoWave ? 3.5 : null;
 
       this.callbacks.onNotice(
@@ -1287,7 +1343,7 @@ export class GameEngine {
   }
 
   private spawnEnemy(type: EnemyType): void {
-    const scaled = getScaledEnemyStats(type, this.waveNumber);
+    const scaled = getScaledEnemyStats(type, this.waveNumber, this.difficulty);
 
     const laneCount = Math.max(1, this.pathLanes.length);
     const laneIndex = this.nextLaneCursor % laneCount;
@@ -2004,6 +2060,7 @@ export class GameEngine {
       activeAtmosphere: this.activeAtmosphere,
       quality: this.quality,
       mapId: this.mapId,
+      difficulty: this.difficulty,
     });
   }
 }

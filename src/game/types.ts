@@ -9,6 +9,7 @@ export const GAME_SPEED_STEPS: readonly GameSpeed[] = [1, 1.25, 1.5, 2];
 export type AtmosphereId = 'dawn' | 'rain' | 'dusk' | 'night';
 export type AtmosphereMode = 'auto' | AtmosphereId;
 export type GraphicsQuality = 'high' | 'smooth';
+export type DifficultyId = 'easy' | 'normal' | 'hard';
 export type MapId =
   | 'valley'
   | 'westlake'
@@ -92,7 +93,53 @@ export interface BuildPadDef {
   z: number;
 }
 
-export const INITIAL_GOLD = 200;
+export interface DifficultyConfig {
+  id: DifficultyId;
+  name: string;
+  tierLabel: string;
+  sealText: string;
+  initialGold: number;
+  goldMultiplier: number; // Applied to both enemy kill rewards and wave clear bonuses
+  summary: string;
+}
+
+export const DIFFICULTY_ORDER: readonly DifficultyId[] = [
+  'easy',
+  'normal',
+  'hard',
+];
+
+export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
+  easy: {
+    id: 'easy',
+    name: '惬意',
+    tierLabel: '简单',
+    sealText: '闲',
+    initialGold: 300,
+    goldMultiplier: 1.35,
+    summary: '初始 300 银 · 赏银 +35%',
+  },
+  normal: {
+    id: 'normal',
+    name: '问道',
+    tierLabel: '普通',
+    sealText: '道',
+    initialGold: 200,
+    goldMultiplier: 1.0,
+    summary: '初始 200 银 · 标准赏银',
+  },
+  hard: {
+    id: 'hard',
+    name: '修罗',
+    tierLabel: '困难',
+    sealText: '煞',
+    initialGold: 150,
+    goldMultiplier: 0.75,
+    summary: '初始 150 银 · 赏银 -25%',
+  },
+};
+
+export const INITIAL_GOLD = DIFFICULTY_CONFIGS.normal.initialGold;
 export const INITIAL_LIVES = 15;
 
 export const TOWER_CONFIGS: Record<TowerType, TowerConfig> = {
@@ -248,4 +295,5 @@ export interface GameSnapshot {
   activeAtmosphere: AtmosphereId;
   quality: GraphicsQuality;
   mapId: MapId;
+  difficulty: DifficultyId;
 }

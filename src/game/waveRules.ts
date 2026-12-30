@@ -1,4 +1,6 @@
 import {
+  DIFFICULTY_CONFIGS,
+  DifficultyId,
   ENEMY_CONFIGS,
   EnemyType,
   TOWER_CONFIGS,
@@ -88,7 +90,10 @@ export function getWaveScaling(waveNumber: number): WaveScalingMetrics {
 /**
  * Generates a deterministic, balanced WaveDefinition for ANY wave w >= 1.
  */
-export function generateWaveDefinition(waveNumber: number): WaveDefinition {
+export function generateWaveDefinition(
+  waveNumber: number,
+  difficulty: DifficultyId = 'normal'
+): WaveDefinition {
   const w = Math.max(1, Math.floor(waveNumber));
   const metrics = getWaveScaling(w);
   const patternIdx = (w - 1) % 5; // 0..4
@@ -199,9 +204,11 @@ export function generateWaveDefinition(waveNumber: number): WaveDefinition {
     pushGroup('fox', Math.floor(foxCount * 0.5), 0.45);
   }
 
-  // Wave clear silver bonus grows moderately (+35% on milestone waves)
+  // Wave clear silver bonus grows moderately (+35% on milestone waves), scaled by difficulty economy
+  const goldMult = DIFFICULTY_CONFIGS[difficulty].goldMultiplier;
   const baseBonus = Math.round(18 + w * 6 + Math.pow(w, 1.2) * 1.4);
-  const bonusGold = metrics.isMilestone ? Math.round(baseBonus * 1.35) : baseBonus;
+  const rawBonus = metrics.isMilestone ? Math.round(baseBonus * 1.35) : baseBonus;
+  const bonusGold = Math.max(10, Math.round(rawBonus * goldMult));
 
   return {
     waveNumber: w,
@@ -295,13 +302,18 @@ export function getTowerLevelStats(
 /**
  * Computes scaled runtime stats for an enemy spawned in wave `waveNumber`.
  */
-export function getScaledEnemyStats(type: EnemyType, waveNumber: number) {
+export function getScaledEnemyStats(
+  type: EnemyType,
+  waveNumber: number,
+  difficulty: DifficultyId = 'normal'
+) {
   const cfg = ENEMY_CONFIGS[type];
   const scaling = getWaveScaling(waveNumber);
+  const goldMult = DIFFICULTY_CONFIGS[difficulty].goldMultiplier;
   return {
     maxHp: Math.round(cfg.maxHp * scaling.hpMultiplier),
     speed: Number((cfg.speed * scaling.speedMultiplier).toFixed(2)),
-    reward: Math.round(cfg.reward * scaling.rewardMultiplier),
+    reward: Math.max(1, Math.round(cfg.reward * scaling.rewardMultiplier * goldMult)),
     baseDamage: cfg.baseDamage,
   };
 }
