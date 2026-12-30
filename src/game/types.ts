@@ -9,7 +9,13 @@ export const GAME_SPEED_STEPS: readonly GameSpeed[] = [1, 1.25, 1.5, 2];
 export type AtmosphereId = 'dawn' | 'rain' | 'dusk' | 'night';
 export type AtmosphereMode = 'auto' | AtmosphereId;
 export type GraphicsQuality = 'high' | 'smooth';
-export type MapId = 'valley' | 'chibi';
+export type MapId =
+  | 'valley'
+  | 'westlake'
+  | 'jianmen'
+  | 'chibi'
+  | 'taohua'
+  | 'dunhuang';
 
 export interface ScrollBannerEvent {
   seal: string;

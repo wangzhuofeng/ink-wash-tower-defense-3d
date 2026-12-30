@@ -10,7 +10,7 @@ import {
   TowerType,
 } from '../game/types';
 import { toChineseNumeral } from '../game/waveRules';
-import { getMapPreviewSvg } from './mapPreviews';
+import { getMapPreviewUrl } from './mapPreviews';
 
 const TOWER_ORDER: readonly TowerType[] = [
   'archer',
@@ -329,27 +329,44 @@ export class HudController {
     const stageCardsHtml = MAP_ORDER.map((id) => {
       const m = MAP_DEFINITIONS[id];
       const atmo = ATMOSPHERE_PRESETS[m.defaultAtmosphere];
-      const padCount = m.buildPads.length;
+      const [placeLabel, featureLabel] = m.subtitle.split(' · ');
+      const routeBadge =
+        m.paths.length > 1
+          ? '双路分合'
+          : id === 'jianmen'
+            ? '立体攀升'
+            : id === 'dunhuang'
+              ? '环泉回环'
+              : '古道迂回';
       return `
-        <button class="stage-card" data-select-map="${id}">
+        <button class="stage-card" data-select-map="${id}" title="${m.story}">
+          <div class="stage-roller top" aria-hidden="true"></div>
           <div class="stage-preview">
-            ${getMapPreviewSvg(id)}
-            <div class="stage-preview-badges">
+            <img
+              class="stage-photo"
+              src="${getMapPreviewUrl(id)}"
+              alt="${m.name} 3D 实景"
+              loading="eager"
+              decoding="async"
+            />
+            <div class="stage-photo-vignette" aria-hidden="true"></div>
+            <div class="stage-colophon">
               <span class="stage-seal ${id}">${m.sealText}</span>
-              <span class="stage-atmo-pill">${atmo.name}</span>
+              <h3 class="stage-vertical-title">${m.name}</h3>
             </div>
+            <span class="stage-atmo-pill">${atmo.name}</span>
           </div>
           <div class="stage-body">
-            <div class="stage-head">
-              <h3>${m.name}</h3>
-              <span class="stage-pads">${padCount} 处阵位</span>
+            <div class="stage-meta-row">
+              <span class="stage-sub">${placeLabel}</span>
+              <span class="stage-pads">${routeBadge}</span>
             </div>
-            <div class="stage-sub">${m.subtitle}</div>
-            <p class="stage-story">${m.story}</p>
+            <div class="stage-feature">${featureLabel ?? m.subtitle}</div>
             <div class="stage-footer">
               <span class="stage-cta">择此出征</span>
             </div>
           </div>
+          <div class="stage-roller bottom" aria-hidden="true"></div>
         </button>`;
     }).join('');
 
@@ -437,7 +454,7 @@ export class HudController {
             </div>
             <button class="icon-close stage-close" data-ref="stageClose" data-action="closeStageSelect" title="返回战场">✕</button>
           </div>
-          <div class="stage-grid">
+          <div class="stage-scroll-row">
             ${stageCardsHtml}
           </div>
         </div>

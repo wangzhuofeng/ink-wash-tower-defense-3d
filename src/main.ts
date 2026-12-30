@@ -24,3 +24,6 @@ const engine = new GameEngine(canvas, {
 });
 
 hud.bindEngine(engine);
+
+// Expose engine hook on window for automated scenic preview capture & debugging
+(window as unknown as { __inkTdEngine?: GameEngine }).__inkTdEngine = engine;

@@ -18,7 +18,11 @@ import {
 import { INK_PALETTE } from './inkMaterials';
 import { MAP_DEFINITIONS } from './maps';
 import { createChibiEnvironment } from './models/chibiEnvironment';
+import { createDunhuangEnvironment } from './models/dunhuangEnvironment';
 import { EnvironmentHandles, createInkEnvironment } from './models/environment';
+import { createJianmenEnvironment } from './models/jianmenEnvironment';
+import { createTaohuaEnvironment } from './models/taohuaEnvironment';
+import { createWestLakeEnvironment } from './models/westlakeEnvironment';
 import { EnemyVisual, createEnemyVisual } from './models/enemies';
 import {
   TowerVisual,
@@ -81,6 +85,7 @@ interface EnemyEntity {
   speed: number;
   reward: number;
   baseDamage: number;
+  laneIndex: number;
   segmentIndex: number;
   segmentDist: number;
   totalProgress: number;
@@ -218,9 +223,10 @@ export class GameEngine {
     hoveredEmptyPad: BuildPadRuntime | null;
   } | null = null;
 
-  // Precomputed path segments (rebuilt when switching maps)
-  private pathPoints: THREE.Vector3[] = [];
-  private segmentLengths: number[] = [];
+  // Precomputed multi-lane path segments (rebuilt when switching maps)
+  private pathLanes: THREE.Vector3[][] = [];
+  private laneSegmentLengths: number[][] = [];
+  private nextLaneCursor = 0;
 
   constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
     this.canvas = canvas;
@@ -404,18 +410,39 @@ export class GameEngine {
     this.pads.length = 0;
 
     const mapDef = MAP_DEFINITIONS[mapId];
-    this.pathPoints = mapDef.waypoints.map(
-      (p) => new THREE.Vector3(p.x, p.y, p.z)
+    this.pathLanes = mapDef.paths.map((lane) =>
+      lane.map((p) => new THREE.Vector3(p.x, p.y, p.z))
     );
-    this.segmentLengths = [];
-    for (let i = 0; i < this.pathPoints.length - 1; i++) {
-      this.segmentLengths.push(
-        this.pathPoints[i].distanceTo(this.pathPoints[i + 1])
-      );
-    }
+    this.laneSegmentLengths = this.pathLanes.map((lane) => {
+      const lengths: number[] = [];
+      for (let i = 0; i < lane.length - 1; i++) {
+        lengths.push(lane[i].distanceTo(lane[i + 1]));
+      }
+      return lengths;
+    });
+    this.nextLaneCursor = 0;
 
-    this.env =
-      mapId === 'chibi' ? createChibiEnvironment() : createInkEnvironment();
+    switch (mapId) {
+      case 'westlake':
+        this.env = createWestLakeEnvironment();
+        break;
+      case 'jianmen':
+        this.env = createJianmenEnvironment();
+        break;
+      case 'chibi':
+        this.env = createChibiEnvironment();
+        break;
+      case 'taohua':
+        this.env = createTaohuaEnvironment();
+        break;
+      case 'dunhuang':
+        this.env = createDunhuangEnvironment();
+        break;
+      case 'valley':
+      default:
+        this.env = createInkEnvironment();
+        break;
+    }
     this.scene.add(this.env.group);
 
     mapDef.buildPads.forEach((padDef) => {
@@ -699,6 +726,7 @@ export class GameEngine {
     this.waveActive = false;
     this.waveElapsed = 0;
     this.autoWaveTimer = null;
+    this.nextLaneCursor = 0;
     this.gameSpeed = 1;
     this.paused = false;
     this.status = 'ready';
@@ -712,6 +740,34 @@ export class GameEngine {
     this.resetCamera();
     this.callbacks.onNotice('阵局已重置，请择位建塔布防', 'info');
     this.emitState();
+  }
+
+  /**
+   * Instantly positions the camera & atmosphere for scenic 3D snapshot capture
+   * (zero tweening, immediate lighting + environment update).
+   */
+  public snapScenicView(
+    mapId: MapId,
+    camPos: [number, number, number],
+    camTarget: [number, number, number],
+    atmo?: AtmosphereId
+  ): void {
+    if (mapId !== this.mapId) {
+      this.mapId = mapId;
+      this.mountMapGeometry(mapId);
+    }
+    this.camAnim = null;
+    this.camera.position.set(camPos[0], camPos[1], camPos[2]);
+    this.controls.target.set(camTarget[0], camTarget[1], camTarget[2]);
+    this.controls.update();
+
+    const targetAtmo = atmo ?? MAP_DEFINITIONS[mapId].defaultAtmosphere;
+    this.atmosphereMode = targetAtmo;
+    this.activeAtmosphere = targetAtmo;
+    lerpAtmosphereToward(this.currentAtmo, targetAtmo, 1);
+    this.applyAtmosphereToScene();
+    this.env.update(1.2, 0.016, this.currentAtmo, 'high');
+    this.renderer.render(this.scene, this.camera);
   }
 
   public dispose(): void {
@@ -1233,12 +1289,17 @@ export class GameEngine {
   private spawnEnemy(type: EnemyType): void {
     const scaled = getScaledEnemyStats(type, this.waveNumber);
 
+    const laneCount = Math.max(1, this.pathLanes.length);
+    const laneIndex = this.nextLaneCursor % laneCount;
+    this.nextLaneCursor += 1;
+    const lane = this.pathLanes[laneIndex];
+
     const visual = createEnemyVisual(type);
-    const start = this.pathPoints[0];
+    const start = lane[0];
     visual.root.position.copy(start);
 
     // Orient toward first segment
-    const next = this.pathPoints[1];
+    const next = lane[1] ?? start;
     visual.root.lookAt(next.x, start.y, next.z);
     this.scene.add(visual.root);
 
@@ -1250,6 +1311,7 @@ export class GameEngine {
       speed: scaled.speed,
       reward: scaled.reward,
       baseDamage: scaled.baseDamage,
+      laneIndex,
       segmentIndex: 0,
       segmentDist: 0,
       totalProgress: 0,
@@ -1366,15 +1428,19 @@ export class GameEngine {
       e.totalProgress += step;
       e.walkCycle += dt * moveScale;
 
+      const lane = this.pathLanes[e.laneIndex] ?? this.pathLanes[0];
+      const segLengths =
+        this.laneSegmentLengths[e.laneIndex] ?? this.laneSegmentLengths[0];
+
       let leaked = false;
       while (step > 0) {
-        const segLen = this.segmentLengths[e.segmentIndex];
+        const segLen = segLengths[e.segmentIndex];
         const remaining = segLen - e.segmentDist;
         if (step >= remaining) {
           step -= remaining;
           e.segmentIndex += 1;
           e.segmentDist = 0;
-          if (e.segmentIndex >= this.segmentLengths.length) {
+          if (e.segmentIndex >= segLengths.length) {
             leaked = true;
             break;
           }
@@ -1404,9 +1470,9 @@ export class GameEngine {
       }
 
       // Position & smooth heading interpolation
-      const a = this.pathPoints[e.segmentIndex];
-      const b = this.pathPoints[e.segmentIndex + 1];
-      const segLen = this.segmentLengths[e.segmentIndex];
+      const a = lane[e.segmentIndex];
+      const b = lane[e.segmentIndex + 1];
+      const segLen = segLengths[e.segmentIndex];
       const frac = segLen > 0 ? e.segmentDist / segLen : 0;
 
       e.visual.root.position.lerpVectors(a, b, frac);

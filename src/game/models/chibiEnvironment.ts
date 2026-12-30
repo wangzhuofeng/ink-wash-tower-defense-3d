@@ -50,7 +50,7 @@ export function createChibiEnvironment(): EnvironmentHandles {
   group.add(waterMesh);
 
   // 3. Eastern Red Cliffs Shoreline & Elevated Camp Plateau (X >= 4.2)
-  const shoreGroup = buildRedCliffsShore(chibiMap.waypoints);
+  const shoreGroup = buildRedCliffsShore(chibiMap.paths[0]);
   group.add(shoreGroup);
 
   // 4. Enemy Armada Flagship (Spawn Gate / 敌军楼船旗舰) at (-20.4, 0, -7.5)
