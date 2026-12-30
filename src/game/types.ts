@@ -9,6 +9,7 @@ export const GAME_SPEED_STEPS: readonly GameSpeed[] = [1, 1.25, 1.5, 2];
 export type AtmosphereId = 'dawn' | 'rain' | 'dusk' | 'night';
 export type AtmosphereMode = 'auto' | AtmosphereId;
 export type GraphicsQuality = 'high' | 'smooth';
+export type MapId = 'valley' | 'chibi';
 
 export interface ScrollBannerEvent {
   seal: string;
@@ -81,6 +82,7 @@ export interface WaveDefinition {
 export interface BuildPadDef {
   id: string;
   x: number;
+  y?: number;
   z: number;
 }
 
@@ -239,4 +241,5 @@ export interface GameSnapshot {
   atmosphereMode: AtmosphereMode;
   activeAtmosphere: AtmosphereId;
   quality: GraphicsQuality;
+  mapId: MapId;
 }

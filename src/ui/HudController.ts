@@ -1,8 +1,10 @@
 import { ATMOSPHERE_PRESETS } from '../game/atmosphere';
 import { GameEngine } from '../game/GameEngine';
+import { MAP_DEFINITIONS, MAP_ORDER } from '../game/maps';
 import {
   ENEMY_CONFIGS,
   GameSnapshot,
+  MapId,
   ScrollBannerEvent,
   TOWER_CONFIGS,
   TowerType,
@@ -20,6 +22,7 @@ export class HudController {
   private readonly root: HTMLElement;
   private engine: GameEngine | null = null;
   private showCodex = false;
+  private showMapDrawer = false;
   private noticeTimer: number | null = null;
   private scrollTimer: number | null = null;
 
@@ -40,6 +43,8 @@ export class HudController {
   private autoWaveBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private pauseBtn!: HTMLButtonElement;
+  private mapBtn!: HTMLButtonElement;
+  private mapDrawerEl!: HTMLElement;
   private atmosphereBtn!: HTMLButtonElement;
   private qualityBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
@@ -149,6 +154,18 @@ export class HudController {
 
     this.pauseBtn.textContent = state.paused ? '继续' : '暂停';
     this.pauseBtn.classList.toggle('active', state.paused);
+
+    const mapDef = MAP_DEFINITIONS[state.mapId];
+    this.mapBtn.textContent = `舆图·${mapDef.name.slice(0, 2)}`;
+    this.mapBtn.classList.toggle('active', this.showMapDrawer);
+    this.mapDrawerEl
+      .querySelectorAll<HTMLElement>('[data-select-map]')
+      .forEach((el) => {
+        const isCurrent = el.dataset.selectMap === state.mapId;
+        el.classList.toggle('current', isCurrent);
+        const badge = el.querySelector('.map-status');
+        if (badge) badge.textContent = isCurrent ? '当前战场' : '点击出征';
+      });
 
     const atmoPreset = ATMOSPHERE_PRESETS[state.activeAtmosphere];
     this.atmosphereBtn.textContent =
@@ -302,6 +319,23 @@ export class HudController {
       )
       .join('');
 
+    const mapCardsHtml = MAP_ORDER.map((id) => {
+      const m = MAP_DEFINITIONS[id];
+      const atmoName = ATMOSPHERE_PRESETS[m.defaultAtmosphere].name;
+      return `
+        <button class="map-card ${id === 'valley' ? 'current' : ''}" data-select-map="${id}">
+          <div class="map-seal ${id}">${m.sealText}</div>
+          <div class="map-info">
+            <div class="map-head">
+              <strong>${m.name}</strong>
+              <span class="map-status">${id === 'valley' ? '当前战场' : '点击出征'}</span>
+            </div>
+            <div class="map-sub">${m.subtitle} · 推荐天时：${atmoName}</div>
+            <p class="map-story">${m.story}</p>
+          </div>
+        </button>`;
+    }).join('');
+
     this.root.innerHTML = `
       <div class="ink-atmosphere-overlay" data-ref="atmoOverlay" data-atmo="dawn" data-quality="high">
         <div class="xuan-paper-grain"></div>
@@ -350,6 +384,7 @@ export class HudController {
           <button class="ink-btn" data-ref="autoWave" title="清剿一波后自动倒计时进入下一波">连波关</button>
           <button class="ink-btn" data-ref="speed" title="循环切换 1× / 1.25× / 1.5× / 2×">1× 速</button>
           <button class="ink-btn" data-ref="pause">暂停</button>
+          <button class="ink-btn" data-ref="mapBtn" data-action="toggleMap" title="切换中国古风名胜关卡">舆图·溪桥</button>
           <button class="ink-btn" data-ref="atmosphere" title="切换天时天气">天时·晨</button>
           <button class="ink-btn" data-ref="quality" title="切换高画质 / 流畅模式">高画质</button>
           <button class="ink-btn" data-action="resetCam" title="快捷键 R">重置视角</button>
@@ -372,6 +407,16 @@ export class HudController {
       </header>
 
       <div class="notice-banner" data-ref="notice"></div>
+
+      <aside class="map-drawer ink-panel" data-ref="mapDrawer">
+        <div class="codex-header">
+          <h2>山河舆图 · 择关出征</h2>
+          <button class="icon-close" data-action="toggleMap">✕</button>
+        </div>
+        <div class="map-list">
+          ${mapCardsHtml}
+        </div>
+      </aside>
 
       <aside class="codex-drawer ink-panel" data-ref="codex">
         <div class="codex-header">
@@ -439,6 +484,8 @@ export class HudController {
     this.autoWaveBtn = this.q('[data-ref="autoWave"]') as HTMLButtonElement;
     this.speedBtn = this.q('[data-ref="speed"]') as HTMLButtonElement;
     this.pauseBtn = this.q('[data-ref="pause"]') as HTMLButtonElement;
+    this.mapBtn = this.q('[data-ref="mapBtn"]') as HTMLButtonElement;
+    this.mapDrawerEl = this.q('[data-ref="mapDrawer"]');
     this.atmosphereBtn = this.q('[data-ref="atmosphere"]') as HTMLButtonElement;
     this.qualityBtn = this.q('[data-ref="quality"]') as HTMLButtonElement;
     this.muteBtn = this.q('[data-ref="mute"]') as HTMLButtonElement;
@@ -491,6 +538,17 @@ export class HudController {
     );
 
     this.root.addEventListener('click', (e) => {
+      const mapTarget = (e.target as HTMLElement).closest(
+        '[data-select-map]'
+      ) as HTMLElement | null;
+      if (mapTarget && mapTarget.dataset.selectMap) {
+        const chosen = mapTarget.dataset.selectMap as MapId;
+        this.showMapDrawer = false;
+        this.mapDrawerEl.classList.remove('visible');
+        this.engine?.selectMap(chosen);
+        return;
+      }
+
       const target = (e.target as HTMLElement).closest(
         '[data-action]'
       ) as HTMLElement | null;
@@ -498,8 +556,21 @@ export class HudController {
       const action = target.dataset.action;
       if (action === 'resetCam') {
         this.engine?.resetCamera();
+      } else if (action === 'toggleMap') {
+        this.showMapDrawer = !this.showMapDrawer;
+        if (this.showMapDrawer) {
+          this.showCodex = false;
+          this.codexEl.classList.remove('visible');
+        }
+        this.mapDrawerEl.classList.toggle('visible', this.showMapDrawer);
+        this.mapBtn.classList.toggle('active', this.showMapDrawer);
       } else if (action === 'toggleCodex') {
         this.showCodex = !this.showCodex;
+        if (this.showCodex) {
+          this.showMapDrawer = false;
+          this.mapDrawerEl.classList.remove('visible');
+          this.mapBtn.classList.remove('active');
+        }
         this.codexEl.classList.toggle('visible', this.showCodex);
       } else if (action === 'upgrade') {
         this.engine?.upgradeSelectedTower();

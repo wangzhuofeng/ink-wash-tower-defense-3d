@@ -424,7 +424,7 @@ export class InkEffectsManager {
     });
     const ring = new THREE.Mesh(this.ringGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
-    ring.position.set(pos.x, 0.28, pos.z);
+    ring.position.set(pos.x, pos.y + 0.28, pos.z);
     this.group.add(ring);
     this.rings.push({ mesh: ring, life: 0, maxLife: 0.5, maxRadius: 2.3 });
   }

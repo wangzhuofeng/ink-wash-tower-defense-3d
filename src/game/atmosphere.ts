@@ -133,12 +133,16 @@ export const ATMOSPHERE_PRESETS: Record<AtmosphereId, AtmospherePreset> = {
 };
 
 /**
- * Cycles automatically through all 4 ink-wash atmospheres every 2 waves:
- * W1-2 dawn -> W3-4 rain -> W5-6 dusk -> W7-8 night -> W9-10 dawn...
+ * Cycles automatically through all 4 ink-wash atmospheres every 2 waves,
+ * starting from the current map's signature atmosphere (`startId`).
  */
-export function getAutoAtmosphereForWave(waveNumber: number): AtmosphereId {
-  const idx = Math.floor((Math.max(1, waveNumber) - 1) / 2) % ATMOSPHERE_ORDER.length;
-  return ATMOSPHERE_ORDER[idx];
+export function getAutoAtmosphereForWave(
+  waveNumber: number,
+  startId: AtmosphereId = 'dawn'
+): AtmosphereId {
+  const startIdx = Math.max(0, ATMOSPHERE_ORDER.indexOf(startId));
+  const step = Math.floor((Math.max(1, waveNumber) - 1) / 2);
+  return ATMOSPHERE_ORDER[(startIdx + step) % ATMOSPHERE_ORDER.length];
 }
 
 export interface InterpolatedAtmosphere {

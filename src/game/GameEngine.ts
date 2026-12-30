@@ -16,6 +16,8 @@ import {
   createFrostShardMesh,
 } from './effects';
 import { INK_PALETTE } from './inkMaterials';
+import { MAP_DEFINITIONS } from './maps';
+import { createChibiEnvironment } from './models/chibiEnvironment';
 import { EnvironmentHandles, createInkEnvironment } from './models/environment';
 import { EnemyVisual, createEnemyVisual } from './models/enemies';
 import {
@@ -26,7 +28,6 @@ import {
 import {
   AtmosphereId,
   AtmosphereMode,
-  BUILD_PADS,
   ENEMY_CONFIGS,
   EnemyType,
   GAME_SPEED_STEPS,
@@ -35,7 +36,7 @@ import {
   GraphicsQuality,
   INITIAL_GOLD,
   INITIAL_LIVES,
-  PATH_WAYPOINTS,
+  MapId,
   ScrollBannerEvent,
   TOWER_CONFIGS,
   TowerLevelStats,
@@ -143,7 +144,7 @@ export class GameEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
-  private readonly env: EnvironmentHandles;
+  private env!: EnvironmentHandles;
   private readonly effects: InkEffectsManager;
   private readonly audio = new InkAudio();
 
@@ -152,6 +153,7 @@ export class GameEngine {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
 
+  private mapId: MapId = 'valley';
   private atmosphereMode: AtmosphereMode = 'auto';
   private activeAtmosphere: AtmosphereId = 'dawn';
   private readonly currentAtmo: InterpolatedAtmosphere = createAtmosphereState('dawn');
@@ -216,21 +218,13 @@ export class GameEngine {
     hoveredEmptyPad: BuildPadRuntime | null;
   } | null = null;
 
-  // Precomputed path segments
-  private readonly pathPoints: THREE.Vector3[];
-  private readonly segmentLengths: number[];
+  // Precomputed path segments (rebuilt when switching maps)
+  private pathPoints: THREE.Vector3[] = [];
+  private segmentLengths: number[] = [];
 
   constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
     this.canvas = canvas;
     this.callbacks = callbacks;
-
-    this.pathPoints = PATH_WAYPOINTS.map((p) => new THREE.Vector3(p.x, p.y, p.z));
-    this.segmentLengths = [];
-    for (let i = 0; i < this.pathPoints.length - 1; i++) {
-      this.segmentLengths.push(
-        this.pathPoints[i].distanceTo(this.pathPoints[i + 1])
-      );
-    }
 
     // 1. Renderer
     this.quality = this.loadQuality();
@@ -304,25 +298,9 @@ export class GameEngine {
     this.rimLight.position.set(-25, 16, -20);
     this.scene.add(this.rimLight);
 
-    // 5. Environment & Effects
-    this.env = createInkEnvironment();
-    this.scene.add(this.env.group);
+    // 5. Effects & Initial Map Environment + Build Pads
     this.effects = new InkEffectsManager(this.scene);
-
-    // 6. Build Pads
-    BUILD_PADS.forEach((padDef) => {
-      const { group, hitMesh, ringMesh } = createBuildPadMesh(padDef.id);
-      group.position.set(padDef.x, 0, padDef.z);
-      this.scene.add(group);
-      this.pads.push({
-        id: padDef.id,
-        position: new THREE.Vector3(padDef.x, 0, padDef.z),
-        group,
-        hitMesh,
-        ringMesh,
-        tower: null,
-      });
-    });
+    this.mountMapGeometry(this.mapId);
 
     // 7. Range Indicator Ring & Ghost Preview
     const rangeGeo = new THREE.RingGeometry(0.965, 1.0, 64);
@@ -397,9 +375,10 @@ export class GameEngine {
   }
 
   private syncActiveAtmosphere(announceScroll = false): void {
+    const mapStartAtmo = MAP_DEFINITIONS[this.mapId].defaultAtmosphere;
     const nextId: AtmosphereId =
       this.atmosphereMode === 'auto'
-        ? getAutoAtmosphereForWave(this.waveNumber)
+        ? getAutoAtmosphereForWave(this.waveNumber, mapStartAtmo)
         : this.atmosphereMode;
     const changed = nextId !== this.activeAtmosphere;
     this.activeAtmosphere = nextId;
@@ -412,6 +391,47 @@ export class GameEngine {
         tone: 'atmosphere',
       });
     }
+  }
+
+  private mountMapGeometry(mapId: MapId): void {
+    // Remove previous environment & build pads if switching maps
+    if (this.env) {
+      this.scene.remove(this.env.group);
+    }
+    for (const pad of this.pads) {
+      this.scene.remove(pad.group);
+    }
+    this.pads.length = 0;
+
+    const mapDef = MAP_DEFINITIONS[mapId];
+    this.pathPoints = mapDef.waypoints.map(
+      (p) => new THREE.Vector3(p.x, p.y, p.z)
+    );
+    this.segmentLengths = [];
+    for (let i = 0; i < this.pathPoints.length - 1; i++) {
+      this.segmentLengths.push(
+        this.pathPoints[i].distanceTo(this.pathPoints[i + 1])
+      );
+    }
+
+    this.env =
+      mapId === 'chibi' ? createChibiEnvironment() : createInkEnvironment();
+    this.scene.add(this.env.group);
+
+    mapDef.buildPads.forEach((padDef) => {
+      const py = padDef.y ?? 0;
+      const { group, hitMesh, ringMesh } = createBuildPadMesh(padDef.id);
+      group.position.set(padDef.x, py, padDef.z);
+      this.scene.add(group);
+      this.pads.push({
+        id: padDef.id,
+        position: new THREE.Vector3(padDef.x, py, padDef.z),
+        group,
+        hitMesh,
+        ringMesh,
+        tower: null,
+      });
+    });
   }
 
   // ---- Public API for HUD ----
@@ -587,18 +607,69 @@ export class GameEngine {
     this.emitState();
   }
 
+  public selectMap(nextMapId: MapId): void {
+    if (nextMapId === this.mapId && this.status === 'ready') return;
+    this.mapId = nextMapId;
+    this.atmosphereMode = 'auto';
+
+    // Tear down active combat entities before swapping terrain
+    this.enemies.forEach((e) => this.scene.remove(e.visual.root));
+    this.enemies.length = 0;
+    this.projectiles.forEach((p) => this.scene.remove(p.mesh));
+    this.projectiles.length = 0;
+    this.towers.forEach((t) => this.scene.remove(t.visual.root));
+    this.towers.length = 0;
+    this.spawnQueue.length = 0;
+    this.effects.clearDynamic();
+
+    this.mountMapGeometry(nextMapId);
+
+    this.gold = INITIAL_GOLD;
+    this.lives = INITIAL_LIVES;
+    this.waveNumber = 1;
+    this.wavesCleared = 0;
+    this.currentWaveDef = generateWaveDefinition(1);
+    this.waveActive = false;
+    this.waveElapsed = 0;
+    this.autoWaveTimer = null;
+    this.paused = false;
+    this.status = 'ready';
+    this.kills = 0;
+    this.selectedTower = null;
+    this.selectedBuildType = 'archer';
+    this.hoveredPad = null;
+
+    this.syncActiveAtmosphere(false);
+    this.updateSelectionVisuals();
+    this.resetCamera();
+
+    const mapDef = MAP_DEFINITIONS[nextMapId];
+    this.audio.playWaveStart();
+    this.callbacks.onScrollBanner?.({
+      seal: mapDef.sealText,
+      title: `新关启阵 · ${mapDef.name}`,
+      subtitle: mapDef.story,
+      tone: 'atmosphere',
+    });
+    this.callbacks.onNotice(`已切换至「${mapDef.name}」，请布防迎敌`, 'info');
+    this.emitState();
+  }
+
   public focusSelectedTower(): void {
     if (!this.selectedTower) return;
     const pos = this.selectedTower.pad.position;
     this.animateCameraTo(
-      new THREE.Vector3(pos.x + 6.5, 6.2, pos.z + 7.5),
-      new THREE.Vector3(pos.x, 1.8, pos.z),
+      new THREE.Vector3(pos.x + 6.5, pos.y + 6.2, pos.z + 7.5),
+      new THREE.Vector3(pos.x, pos.y + 1.8, pos.z),
       0.55
     );
   }
 
   public resetCamera(): void {
-    this.animateCameraTo(DEFAULT_CAM_POS.clone(), DEFAULT_CAM_TARGET.clone(), 0.6);
+    const mapDef = MAP_DEFINITIONS[this.mapId];
+    const camPos = new THREE.Vector3(...mapDef.defaultCamPos);
+    const camTarget = new THREE.Vector3(...mapDef.defaultCamTarget);
+    this.animateCameraTo(camPos, camTarget, 0.6);
   }
 
   public restartGame(): void {
@@ -912,7 +983,7 @@ export class GameEngine {
       this.rangeRing.visible = true;
       this.rangeRing.position.set(
         this.selectedTower.pad.position.x,
-        0.24,
+        this.selectedTower.pad.position.y + 0.26,
         this.selectedTower.pad.position.z
       );
       this.rangeRing.scale.setScalar(stats.range);
@@ -935,7 +1006,7 @@ export class GameEngine {
       this.rangeRing.visible = true;
       this.rangeRing.position.set(
         this.hoveredPad.position.x,
-        0.24,
+        this.hoveredPad.position.y + 0.26,
         this.hoveredPad.position.z
       );
       this.rangeRing.scale.setScalar(range);
@@ -1866,6 +1937,7 @@ export class GameEngine {
       atmosphereMode: this.atmosphereMode,
       activeAtmosphere: this.activeAtmosphere,
       quality: this.quality,
+      mapId: this.mapId,
     });
   }
 }
