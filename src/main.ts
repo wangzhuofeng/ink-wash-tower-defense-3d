@@ -24,6 +24,3 @@ const engine = new GameEngine(canvas, {
 });
 
 hud.bindEngine(engine);
-
-// Welcome tip on first launch
-hud.showNotice('请点击地面「阵」位建塔，随后点击「击鼓开阵」迎战妖潮', 'info');

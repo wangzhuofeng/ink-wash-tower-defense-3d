@@ -10,6 +10,7 @@ import {
   TowerType,
 } from '../game/types';
 import { toChineseNumeral } from '../game/waveRules';
+import { getMapPreviewSvg } from './mapPreviews';
 
 const TOWER_ORDER: readonly TowerType[] = [
   'archer',
@@ -22,7 +23,8 @@ export class HudController {
   private readonly root: HTMLElement;
   private engine: GameEngine | null = null;
   private showCodex = false;
-  private showMapDrawer = false;
+  private showStageSelect = true;
+  private hasEnteredGame = false;
   private noticeTimer: number | null = null;
   private scrollTimer: number | null = null;
 
@@ -44,7 +46,8 @@ export class HudController {
   private speedBtn!: HTMLButtonElement;
   private pauseBtn!: HTMLButtonElement;
   private mapBtn!: HTMLButtonElement;
-  private mapDrawerEl!: HTMLElement;
+  private stageSelectBackdropEl!: HTMLElement;
+  private stageCloseBtn!: HTMLButtonElement;
   private atmosphereBtn!: HTMLButtonElement;
   private qualityBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
@@ -156,15 +159,19 @@ export class HudController {
     this.pauseBtn.classList.toggle('active', state.paused);
 
     const mapDef = MAP_DEFINITIONS[state.mapId];
-    this.mapBtn.textContent = `舆图·${mapDef.name.slice(0, 2)}`;
-    this.mapBtn.classList.toggle('active', this.showMapDrawer);
-    this.mapDrawerEl
+    this.mapBtn.textContent = `选关·${mapDef.name.slice(0, 2)}`;
+    this.mapBtn.classList.toggle('active', this.showStageSelect);
+    this.stageCloseBtn.style.display = this.hasEnteredGame ? 'inline-flex' : 'none';
+    this.stageSelectBackdropEl
       .querySelectorAll<HTMLElement>('[data-select-map]')
       .forEach((el) => {
         const isCurrent = el.dataset.selectMap === state.mapId;
-        el.classList.toggle('current', isCurrent);
-        const badge = el.querySelector('.map-status');
-        if (badge) badge.textContent = isCurrent ? '当前战场' : '点击出征';
+        el.classList.toggle('current', this.hasEnteredGame && isCurrent);
+        const cta = el.querySelector('.stage-cta');
+        if (cta) {
+          cta.textContent =
+            this.hasEnteredGame && isCurrent ? '继续守关' : '择此出征';
+        }
       });
 
     const atmoPreset = ATMOSPHERE_PRESETS[state.activeAtmosphere];
@@ -319,19 +326,29 @@ export class HudController {
       )
       .join('');
 
-    const mapCardsHtml = MAP_ORDER.map((id) => {
+    const stageCardsHtml = MAP_ORDER.map((id) => {
       const m = MAP_DEFINITIONS[id];
-      const atmoName = ATMOSPHERE_PRESETS[m.defaultAtmosphere].name;
+      const atmo = ATMOSPHERE_PRESETS[m.defaultAtmosphere];
+      const padCount = m.buildPads.length;
       return `
-        <button class="map-card ${id === 'valley' ? 'current' : ''}" data-select-map="${id}">
-          <div class="map-seal ${id}">${m.sealText}</div>
-          <div class="map-info">
-            <div class="map-head">
-              <strong>${m.name}</strong>
-              <span class="map-status">${id === 'valley' ? '当前战场' : '点击出征'}</span>
+        <button class="stage-card" data-select-map="${id}">
+          <div class="stage-preview">
+            ${getMapPreviewSvg(id)}
+            <div class="stage-preview-badges">
+              <span class="stage-seal ${id}">${m.sealText}</span>
+              <span class="stage-atmo-pill">${atmo.name}</span>
             </div>
-            <div class="map-sub">${m.subtitle} · 推荐天时：${atmoName}</div>
-            <p class="map-story">${m.story}</p>
+          </div>
+          <div class="stage-body">
+            <div class="stage-head">
+              <h3>${m.name}</h3>
+              <span class="stage-pads">${padCount} 处阵位</span>
+            </div>
+            <div class="stage-sub">${m.subtitle}</div>
+            <p class="stage-story">${m.story}</p>
+            <div class="stage-footer">
+              <span class="stage-cta">择此出征</span>
+            </div>
           </div>
         </button>`;
     }).join('');
@@ -381,10 +398,10 @@ export class HudController {
 
         <div class="hud-controls ink-panel">
           <button class="ink-btn seal-btn" data-ref="startWave">击鼓开阵</button>
+          <button class="ink-btn map-trigger-btn" data-ref="mapBtn" data-action="openStageSelect" title="打开山河舆图切换关卡">选关·溪桥</button>
           <button class="ink-btn" data-ref="autoWave" title="清剿一波后自动倒计时进入下一波">连波关</button>
           <button class="ink-btn" data-ref="speed" title="循环切换 1× / 1.25× / 1.5× / 2×">1× 速</button>
           <button class="ink-btn" data-ref="pause">暂停</button>
-          <button class="ink-btn" data-ref="mapBtn" data-action="toggleMap" title="切换中国古风名胜关卡">舆图·溪桥</button>
           <button class="ink-btn" data-ref="atmosphere" title="切换天时天气">天时·晨</button>
           <button class="ink-btn" data-ref="quality" title="切换高画质 / 流畅模式">高画质</button>
           <button class="ink-btn" data-action="resetCam" title="快捷键 R">重置视角</button>
@@ -408,15 +425,23 @@ export class HudController {
 
       <div class="notice-banner" data-ref="notice"></div>
 
-      <aside class="map-drawer ink-panel" data-ref="mapDrawer">
-        <div class="codex-header">
-          <h2>山河舆图 · 择关出征</h2>
-          <button class="icon-close" data-action="toggleMap">✕</button>
+      <div class="stage-select-backdrop visible" data-ref="stageSelectBackdrop">
+        <div class="stage-select-modal ink-panel">
+          <div class="stage-modal-header">
+            <div class="stage-brand">
+              <div class="brand-seal">墨</div>
+              <div>
+                <h2>墨守山河 · 择关出征</h2>
+                <p>择一古风名胜战场布防，支持 360° 自由环视与无尽妖潮挑战</p>
+              </div>
+            </div>
+            <button class="icon-close stage-close" data-ref="stageClose" data-action="closeStageSelect" title="返回战场">✕</button>
+          </div>
+          <div class="stage-grid">
+            ${stageCardsHtml}
+          </div>
         </div>
-        <div class="map-list">
-          ${mapCardsHtml}
-        </div>
-      </aside>
+      </div>
 
       <aside class="codex-drawer ink-panel" data-ref="codex">
         <div class="codex-header">
@@ -485,7 +510,8 @@ export class HudController {
     this.speedBtn = this.q('[data-ref="speed"]') as HTMLButtonElement;
     this.pauseBtn = this.q('[data-ref="pause"]') as HTMLButtonElement;
     this.mapBtn = this.q('[data-ref="mapBtn"]') as HTMLButtonElement;
-    this.mapDrawerEl = this.q('[data-ref="mapDrawer"]');
+    this.stageSelectBackdropEl = this.q('[data-ref="stageSelectBackdrop"]');
+    this.stageCloseBtn = this.q('[data-ref="stageClose"]') as HTMLButtonElement;
     this.atmosphereBtn = this.q('[data-ref="atmosphere"]') as HTMLButtonElement;
     this.qualityBtn = this.q('[data-ref="quality"]') as HTMLButtonElement;
     this.muteBtn = this.q('[data-ref="mute"]') as HTMLButtonElement;
@@ -538,14 +564,27 @@ export class HudController {
     );
 
     this.root.addEventListener('click', (e) => {
+      // Allow clicking outside modal to close if already entered a stage
+      if (e.target === this.stageSelectBackdropEl && this.hasEnteredGame) {
+        this.setStageSelectVisible(false);
+        return;
+      }
+
       const mapTarget = (e.target as HTMLElement).closest(
         '[data-select-map]'
       ) as HTMLElement | null;
       if (mapTarget && mapTarget.dataset.selectMap) {
         const chosen = mapTarget.dataset.selectMap as MapId;
-        this.showMapDrawer = false;
-        this.mapDrawerEl.classList.remove('visible');
+        const firstEntry = !this.hasEnteredGame;
+        this.hasEnteredGame = true;
+        this.setStageSelectVisible(false);
         this.engine?.selectMap(chosen);
+        if (firstEntry && chosen === 'valley') {
+          this.showNotice(
+            '请点击地面「阵」位建塔，随后点击「击鼓开阵」迎战妖潮',
+            'info'
+          );
+        }
         return;
       }
 
@@ -556,20 +595,18 @@ export class HudController {
       const action = target.dataset.action;
       if (action === 'resetCam') {
         this.engine?.resetCamera();
-      } else if (action === 'toggleMap') {
-        this.showMapDrawer = !this.showMapDrawer;
-        if (this.showMapDrawer) {
-          this.showCodex = false;
-          this.codexEl.classList.remove('visible');
+      } else if (action === 'openStageSelect') {
+        this.showCodex = false;
+        this.codexEl.classList.remove('visible');
+        this.setStageSelectVisible(!this.showStageSelect);
+      } else if (action === 'closeStageSelect') {
+        if (this.hasEnteredGame) {
+          this.setStageSelectVisible(false);
         }
-        this.mapDrawerEl.classList.toggle('visible', this.showMapDrawer);
-        this.mapBtn.classList.toggle('active', this.showMapDrawer);
       } else if (action === 'toggleCodex') {
         this.showCodex = !this.showCodex;
         if (this.showCodex) {
-          this.showMapDrawer = false;
-          this.mapDrawerEl.classList.remove('visible');
-          this.mapBtn.classList.remove('active');
+          this.setStageSelectVisible(false);
         }
         this.codexEl.classList.toggle('visible', this.showCodex);
       } else if (action === 'upgrade') {
@@ -584,6 +621,12 @@ export class HudController {
         this.engine?.restartGame();
       }
     });
+  }
+
+  private setStageSelectVisible(visible: boolean): void {
+    this.showStageSelect = visible;
+    this.stageSelectBackdropEl.classList.toggle('visible', visible);
+    this.mapBtn.classList.toggle('active', visible);
   }
 
   private q(selector: string): HTMLElement {
