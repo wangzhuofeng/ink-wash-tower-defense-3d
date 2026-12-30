@@ -536,6 +536,11 @@ export class GameEngine {
     this.emitState();
   }
 
+  public setVolume(value: number): void {
+    this.audio.volume = value;
+    this.emitState();
+  }
+
   public upgradeSelectedTower(): void {
     const tower = this.selectedTower;
     if (!tower) return;
@@ -1803,6 +1808,7 @@ export class GameEngine {
         ? this.toTowerSnapshot(this.selectedTower)
         : null,
       muted: this.audio.muted,
+      volume: this.audio.volume,
       kills: this.kills,
       atmosphereMode: this.atmosphereMode,
       activeAtmosphere: this.activeAtmosphere,

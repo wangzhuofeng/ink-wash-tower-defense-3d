@@ -234,6 +234,7 @@ export interface GameSnapshot {
   selectedBuildType: TowerType | null;
   selectedTower: TowerSnapshot | null;
   muted: boolean;
+  volume: number; // 0..1 effective output gain
   kills: number;
   atmosphereMode: AtmosphereMode;
   activeAtmosphere: AtmosphereId;

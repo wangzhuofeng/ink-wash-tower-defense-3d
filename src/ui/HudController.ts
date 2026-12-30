@@ -43,6 +43,8 @@ export class HudController {
   private atmosphereBtn!: HTMLButtonElement;
   private qualityBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
+  private volumeSliderEl!: HTMLInputElement;
+  private volumeValueEl!: HTMLElement;
   private buildButtons!: Record<TowerType, HTMLButtonElement>;
   private cancelBuildBtn!: HTMLButtonElement;
   private inspectorEl!: HTMLElement;
@@ -169,6 +171,13 @@ export class HudController {
 
     this.muteBtn.textContent = state.muted ? '静音' : '古韵';
     this.muteBtn.classList.toggle('muted', state.muted);
+
+    const pct = Math.round(state.volume * 100);
+    if (Number(this.volumeSliderEl.value) !== pct) {
+      this.volumeSliderEl.value = String(pct);
+    }
+    this.volumeSliderEl.style.setProperty('--vol-pct', `${pct}%`);
+    this.volumeValueEl.textContent = `${pct}%`;
 
     // Build cards active & affordability state
     for (const type of TOWER_ORDER) {
@@ -344,7 +353,20 @@ export class HudController {
           <button class="ink-btn" data-ref="atmosphere" title="切换天时天气">天时·晨</button>
           <button class="ink-btn" data-ref="quality" title="切换高画质 / 流畅模式">高画质</button>
           <button class="ink-btn" data-action="resetCam" title="快捷键 R">重置视角</button>
-          <button class="ink-btn" data-ref="mute">古韵</button>
+          <div class="audio-control" title="拖动调节音效音量，点击切换静音">
+            <button class="ink-btn audio-toggle" data-ref="mute">古韵</button>
+            <input
+              type="range"
+              class="volume-slider"
+              data-ref="volumeSlider"
+              min="0"
+              max="100"
+              step="1"
+              value="85"
+              aria-label="音效音量"
+            />
+            <span class="volume-pct" data-ref="volumePct">85%</span>
+          </div>
           <button class="ink-btn" data-action="toggleCodex">图鉴</button>
         </div>
       </header>
@@ -420,6 +442,8 @@ export class HudController {
     this.atmosphereBtn = this.q('[data-ref="atmosphere"]') as HTMLButtonElement;
     this.qualityBtn = this.q('[data-ref="quality"]') as HTMLButtonElement;
     this.muteBtn = this.q('[data-ref="mute"]') as HTMLButtonElement;
+    this.volumeSliderEl = this.q('[data-ref="volumeSlider"]') as HTMLInputElement;
+    this.volumeValueEl = this.q('[data-ref="volumePct"]');
     this.buildButtons = {
       archer: this.q('[data-ref="build-archer"]') as HTMLButtonElement,
       frost: this.q('[data-ref="build-frost"]') as HTMLButtonElement,
@@ -452,6 +476,10 @@ export class HudController {
       this.engine?.toggleQuality()
     );
     this.muteBtn.addEventListener('click', () => this.engine?.toggleMute());
+    this.volumeSliderEl.addEventListener('input', () => {
+      const pct = Number(this.volumeSliderEl.value);
+      this.engine?.setVolume(pct / 100);
+    });
 
     for (const type of TOWER_ORDER) {
       this.buildButtons[type].addEventListener('click', () =>

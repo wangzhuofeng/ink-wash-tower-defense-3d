@@ -28,6 +28,57 @@ export class InkAudio {
   private readonly buffers = new Map<CombatSound, Promise<AudioBuffer | null>>();
   private readonly lastPlayed = new Map<CombatSound, number>();
   private isMuted = false;
+  private masterVolume = 0.85;
+
+  constructor() {
+    this.masterVolume = this.loadVolume();
+    if (this.masterVolume <= 0.001) {
+      this.isMuted = true;
+    }
+  }
+
+  private loadVolume(): number {
+    try {
+      const raw = window.localStorage.getItem('ink_td_volume');
+      if (raw === null) return 0.85;
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return Math.max(0, Math.min(1, parsed));
+      }
+    } catch {
+      // Ignore storage failures
+    }
+    return 0.85;
+  }
+
+  private saveVolume(val: number): void {
+    try {
+      window.localStorage.setItem('ink_td_volume', val.toFixed(2));
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  get volume(): number {
+    return this.isMuted ? 0 : this.masterVolume;
+  }
+
+  set volume(value: number) {
+    const clamped = Math.max(0, Math.min(1, value));
+    if (clamped <= 0.001) {
+      this.isMuted = true;
+      this.saveVolume(0);
+    } else {
+      this.masterVolume = clamped;
+      this.isMuted = false;
+      this.saveVolume(clamped);
+      this.ensureContext();
+    }
+    if (this.ctx) {
+      const targetGain = this.isMuted ? 0 : this.masterVolume;
+      this.output.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.012);
+    }
+  }
 
   get muted(): boolean {
     return this.isMuted;
@@ -35,10 +86,17 @@ export class InkAudio {
 
   set muted(value: boolean) {
     this.isMuted = value;
-    if (!value) this.ensureContext();
+    if (!value) {
+      if (this.masterVolume <= 0.001) {
+        this.masterVolume = 0.75;
+        this.saveVolume(this.masterVolume);
+      }
+      this.ensureContext();
+    }
     if (this.ctx) {
       // Fade out even the long tail of a shell that has already exploded.
-      this.output.gain.setTargetAtTime(value ? 0 : 1, this.ctx.currentTime, 0.005);
+      const targetGain = value ? 0 : this.masterVolume;
+      this.output.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.008);
     }
   }
 
@@ -52,6 +110,7 @@ export class InkAudio {
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
       this.output = this.ctx.createGain();
+      this.output.gain.value = this.isMuted ? 0 : this.masterVolume;
       this.output.connect(this.ctx.destination);
       // Decode once during the first build or wave cue, ahead of combat.
       for (const name of Object.keys(combatClips) as CombatSound[]) {
