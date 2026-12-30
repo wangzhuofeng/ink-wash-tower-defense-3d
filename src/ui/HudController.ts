@@ -1,0 +1,416 @@
+import { GameEngine } from '../game/GameEngine';
+import {
+  ENEMY_CONFIGS,
+  GameSnapshot,
+  TOWER_CONFIGS,
+  TowerType,
+} from '../game/types';
+import { toChineseNumeral } from '../game/waveRules';
+
+const TOWER_ORDER: readonly TowerType[] = [
+  'archer',
+  'frost',
+  'cannon',
+  'lightning',
+];
+
+export class HudController {
+  private readonly root: HTMLElement;
+  private engine: GameEngine | null = null;
+  private showCodex = false;
+  private noticeTimer: number | null = null;
+
+  // Cached DOM references
+  private goldEl!: HTMLElement;
+  private livesEl!: HTMLElement;
+  private waveEl!: HTMLElement;
+  private bestWaveEl!: HTMLElement;
+  private waveDescEl!: HTMLElement;
+  private enemiesEl!: HTMLElement;
+  private codexFormulaEl!: HTMLElement;
+  private startWaveBtn!: HTMLButtonElement;
+  private autoWaveBtn!: HTMLButtonElement;
+  private speedBtn!: HTMLButtonElement;
+  private pauseBtn!: HTMLButtonElement;
+  private muteBtn!: HTMLButtonElement;
+  private buildButtons!: Record<TowerType, HTMLButtonElement>;
+  private cancelBuildBtn!: HTMLButtonElement;
+  private inspectorEl!: HTMLElement;
+  private codexEl!: HTMLElement;
+  private noticeEl!: HTMLElement;
+  private modalEl!: HTMLElement;
+  private modalTitleEl!: HTMLElement;
+  private modalBodyEl!: HTMLElement;
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    this.renderShell();
+  }
+
+  public bindEngine(engine: GameEngine): void {
+    this.engine = engine;
+  }
+
+  public showNotice(text: string, tone: 'info' | 'warn' | 'good' = 'info'): void {
+    this.noticeEl.textContent = text;
+    this.noticeEl.dataset.tone = tone;
+    this.noticeEl.classList.add('visible');
+
+    if (this.noticeTimer !== null) {
+      window.clearTimeout(this.noticeTimer);
+    }
+    this.noticeTimer = window.setTimeout(() => {
+      this.noticeEl.classList.remove('visible');
+    }, 2600);
+  }
+
+  public update(state: GameSnapshot): void {
+    const wave = state.currentWave;
+    this.goldEl.textContent = `${state.gold}`;
+    this.livesEl.textContent = `${state.lives} / ${state.maxLives}`;
+    this.waveEl.textContent = `第 ${state.waveNumber} 波`;
+    this.bestWaveEl.textContent =
+      state.bestWave > 0 ? `纪录 ${state.bestWave} 波` : '无尽模式';
+
+    const scaleTag =
+      wave.hpMultiplier > 1
+        ? ` · 气血 ×${wave.hpMultiplier.toFixed(wave.hpMultiplier >= 10 ? 1 : 2)}`
+        : '';
+    this.waveDescEl.textContent = state.waveActive
+      ? `${wave.name}${scaleTag}`
+      : `待发：${wave.name}${scaleTag}`;
+
+    const totalWaveCount = wave.groups.reduce((sum, g) => sum + g.count, 0);
+    this.enemiesEl.textContent = state.waveActive
+      ? `余妖 ${state.enemiesRemaining}`
+      : `本波 ${totalWaveCount} 妖`;
+
+    // Live formula readout in Codex drawer
+    this.codexFormulaEl.innerHTML = `
+      <div class="formula-grid">
+        <div><span>当前波次</span><strong>第 ${wave.waveNumber} 波</strong></div>
+        <div><span>本波妖数</span><strong>${totalWaveCount} 只</strong></div>
+        <div><span>气血倍率</span><strong>×${wave.hpMultiplier.toFixed(2)}</strong></div>
+        <div><span>移速倍率</span><strong>×${wave.speedMultiplier.toFixed(2)}</strong></div>
+      </div>
+      <p class="formula-note">
+        无尽公式随波次持续推演：气血复利递增、数量平滑增至 64 封顶、每 5 波为「大阵」总攻（过关修缮城防 +1）。妖魔气血降至 1/3 以下将进入「重伤流血」：移速降低 35% 并持续失血，可与寒玉冰阁减速叠加。
+      </p>
+    `;
+
+    // Start wave button
+    const canStartWave = !state.waveActive && state.status !== 'defeat';
+    this.startWaveBtn.disabled = !canStartWave;
+    if (state.waveNumber === 1 && !state.waveActive && state.status === 'ready') {
+      this.startWaveBtn.textContent = '击鼓开阵';
+    } else if (state.waveActive) {
+      this.startWaveBtn.textContent = '激战中…';
+    } else if (state.autoWave && state.autoWaveCountdown !== null) {
+      this.startWaveBtn.textContent = `下波 (${state.autoWaveCountdown}s)`;
+    } else {
+      this.startWaveBtn.textContent = '迎战下波';
+    }
+
+    this.autoWaveBtn.classList.toggle('active', state.autoWave);
+    this.autoWaveBtn.textContent = state.autoWave ? '连波开' : '连波关';
+
+    this.speedBtn.textContent = `${state.gameSpeed}× 速`;
+    this.speedBtn.classList.toggle('active', state.gameSpeed > 1);
+
+    this.pauseBtn.textContent = state.paused ? '继续' : '暂停';
+    this.pauseBtn.classList.toggle('active', state.paused);
+
+    this.muteBtn.textContent = state.muted ? '静音' : '古韵';
+    this.muteBtn.classList.toggle('muted', state.muted);
+
+    // Build cards active & affordability state
+    for (const type of TOWER_ORDER) {
+      this.updateBuildButton(
+        this.buildButtons[type],
+        type,
+        state.selectedBuildType,
+        state.gold
+      );
+    }
+    this.cancelBuildBtn.style.display =
+      state.selectedBuildType !== null ? 'inline-flex' : 'none';
+
+    // Selected tower inspector
+    this.renderInspector(state);
+
+    // Defeat modal
+    if (state.status === 'defeat') {
+      this.modalEl.classList.add('visible');
+      this.modalTitleEl.textContent = '关隘失守 · 卷土重来';
+      const recordNote =
+        state.wavesCleared > 0 && state.wavesCleared >= state.bestWave
+          ? `（刷新最高纪录：守住 ${state.wavesCleared} 波！）`
+          : state.bestWave > 0
+            ? `（历史最高：守住 ${state.bestWave} 波）`
+            : '';
+      this.modalBodyEl.textContent = `妖潮于第 ${state.waveNumber} 波攻破城门，本局共守住 ${state.wavesCleared} 波、斩妖 ${state.kills} 只${recordNote}。调整四类古塔阵型，继续冲击更高波次！`;
+    } else {
+      this.modalEl.classList.remove('visible');
+    }
+  }
+
+  private updateBuildButton(
+    btn: HTMLButtonElement,
+    type: TowerType,
+    selected: TowerType | null,
+    gold: number
+  ): void {
+    const cfg = TOWER_CONFIGS[type];
+    btn.classList.toggle('selected', selected === type);
+    btn.classList.toggle('unaffordable', gold < cfg.cost);
+  }
+
+  private renderInspector(state: GameSnapshot): void {
+    const tower = state.selectedTower;
+    if (!tower) {
+      this.inspectorEl.classList.remove('visible');
+      return;
+    }
+
+    const cfg = TOWER_CONFIGS[tower.type];
+    const canUpgrade = state.gold >= tower.stats.upgradeCost;
+    const tierLabel = `${toChineseNumeral(tower.level)}阶`;
+    const upgradeActionLabel =
+      tower.level >= 3
+        ? `淬炼 · ${tower.stats.upgradeCost} 银`
+        : `进阶 · ${tower.stats.upgradeCost} 银`;
+
+    let thirdStatHtml: string;
+    if (tower.type === 'archer') {
+      thirdStatHtml = `<div><span>齐射</span><strong>${tower.stats.projectileCount} 箭</strong></div>`;
+    } else if (tower.type === 'frost') {
+      const pct = Math.round((tower.stats.slowFactor ?? 0.32) * 100);
+      thirdStatHtml = `<div><span>寒霜减速</span><strong>-${pct}%</strong></div>`;
+    } else if (tower.type === 'lightning') {
+      thirdStatHtml = `<div><span>连锁</span><strong>${tower.stats.chainCount ?? 2} 目标</strong></div>`;
+    } else {
+      thirdStatHtml = `<div><span>爆炸范围</span><strong>${tower.stats.splashRadius.toFixed(1)}</strong></div>`;
+    }
+
+    this.inspectorEl.innerHTML = `
+      <div class="inspector-header">
+        <div class="seal-chip ${tower.type}">${cfg.sealText}</div>
+        <div>
+          <div class="inspector-title">${cfg.name} <span class="tier-tag">${tierLabel}</span></div>
+          <div class="inspector-sub">${cfg.subtitle} · 斩妖 ${tower.kills}</div>
+        </div>
+        <button class="icon-close" data-action="close" title="关闭">✕</button>
+      </div>
+      <div class="inspector-stats">
+        <div><span>攻击</span><strong>${tower.stats.damage}</strong></div>
+        <div><span>攻速</span><strong>${tower.stats.fireRate.toFixed(2)}/秒</strong></div>
+        ${thirdStatHtml}
+        <div><span>射程</span><strong>${tower.stats.range.toFixed(1)}</strong></div>
+      </div>
+      <div class="inspector-actions">
+        <button class="ink-btn primary" data-action="upgrade" ${!canUpgrade ? 'disabled' : ''}>
+          ${upgradeActionLabel}
+        </button>
+        <button class="ink-btn" data-action="focus" title="拉近视角环视此塔 (F)">近观</button>
+        <button class="ink-btn danger" data-action="sell">拆除 +${tower.sellValue}</button>
+      </div>
+    `;
+    this.inspectorEl.classList.add('visible');
+  }
+
+  private renderShell(): void {
+    const buildCardsHtml = TOWER_ORDER.map((type, idx) => {
+      const cfg = TOWER_CONFIGS[type];
+      return `
+        <button class="build-card" data-ref="build-${type}" data-build="${type}" title="${cfg.description}">
+          <div class="card-seal ${type}">${cfg.sealText}</div>
+          <div class="card-info">
+            <div class="card-title">${cfg.name} <kbd>${idx + 1}</kbd></div>
+            <div class="card-sub">${cfg.subtitle}</div>
+            <div class="card-cost">${cfg.cost} 银两</div>
+          </div>
+        </button>`;
+    }).join('');
+
+    const enemyCardsHtml = Object.values(ENEMY_CONFIGS)
+      .map(
+        (e) => `
+      <div class="codex-item">
+        <div class="codex-item-head">
+          <strong>${e.name}</strong>
+          <span class="codex-tag">${e.title}</span>
+        </div>
+        <p>${e.description}</p>
+        <div class="codex-meta">基础气血 ${e.maxHp} · 移速 ${e.speed} · 赏银 ${e.reward}</div>
+      </div>`
+      )
+      .join('');
+
+    this.root.innerHTML = `
+      <header class="hud-top">
+        <div class="hud-brand ink-panel">
+          <div class="brand-seal">墨</div>
+          <div class="brand-text">
+            <h1>墨守山河</h1>
+            <span class="wave-desc" data-ref="waveDesc">待发</span>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="stat-pill">
+            <span class="stat-label" data-ref="bestWave">无尽模式</span>
+            <strong data-ref="wave">第 1 波</strong>
+          </div>
+          <div class="stat-pill">
+            <span class="stat-label">银两</span>
+            <strong class="gold-val" data-ref="gold">200</strong>
+          </div>
+          <div class="stat-pill">
+            <span class="stat-label">城防</span>
+            <strong class="life-val" data-ref="lives">15 / 15</strong>
+          </div>
+          <div class="stat-pill subtle">
+            <strong data-ref="enemies">休整布防</strong>
+          </div>
+        </div>
+
+        <div class="hud-controls ink-panel">
+          <button class="ink-btn seal-btn" data-ref="startWave">击鼓开阵</button>
+          <button class="ink-btn" data-ref="autoWave" title="清剿一波后自动倒计时进入下一波">连波关</button>
+          <button class="ink-btn" data-ref="speed" title="循环切换 1× / 1.25× / 1.5× / 2×">1× 速</button>
+          <button class="ink-btn" data-ref="pause">暂停</button>
+          <button class="ink-btn" data-action="resetCam" title="快捷键 R">重置视角</button>
+          <button class="ink-btn" data-ref="mute">古韵</button>
+          <button class="ink-btn" data-action="toggleCodex">图鉴</button>
+        </div>
+      </header>
+
+      <div class="notice-banner" data-ref="notice"></div>
+
+      <aside class="codex-drawer ink-panel" data-ref="codex">
+        <div class="codex-header">
+          <h2>山海妖录 · 无尽法则</h2>
+          <button class="icon-close" data-action="toggleCodex">✕</button>
+        </div>
+        <div class="codex-section">
+          <h3>无尽推演公式</h3>
+          <div data-ref="codexFormula"></div>
+        </div>
+        <div class="codex-section">
+          <h3>三类妖魔</h3>
+          ${enemyCardsHtml}
+        </div>
+        <div class="codex-section">
+          <h3>自由 3D 视角</h3>
+          <ul class="controls-list">
+            <li><b>左键拖拽</b>：360° 自由环绕旋转与俯仰</li>
+            <li><b>鼠标滚轮</b>：拉近细观建筑/妖怪，或拉远纵览山河</li>
+            <li><b>右键拖拽 / WASD</b>：沿山谷自由平移视角</li>
+            <li><b>点击防御塔 + F</b>：聚焦环视该防御塔</li>
+            <li><b>快捷键</b>：1 箭楼 · 2 冰阁 · 3 炮台 · 4 雷坛 · 空格暂停 · R 重置</li>
+          </ul>
+        </div>
+      </aside>
+
+      <section class="tower-inspector ink-panel" data-ref="inspector"></section>
+
+      <footer class="hud-bottom">
+        <div class="build-dock ink-panel">
+          ${buildCardsHtml}
+          <button class="ink-btn ghost-cancel" data-ref="cancelBuild" title="取消建塔模式 (Esc)">
+            取消选塔
+          </button>
+        </div>
+        <div class="camera-hint">
+          左键拖拽 360° 环视 · 滚轮缩放近观 · 右键 / WASD 平移 · 点击「阵」位筑塔
+        </div>
+      </footer>
+
+      <div class="end-modal-backdrop" data-ref="modal">
+        <div class="end-modal ink-panel">
+          <div class="end-seal">印</div>
+          <h2 data-ref="modalTitle">关隘失守</h2>
+          <p data-ref="modalBody"></p>
+          <button class="ink-btn seal-btn lg" data-action="restart">再守山河</button>
+        </div>
+      </div>
+    `;
+
+    // Bind element refs
+    this.goldEl = this.q('[data-ref="gold"]');
+    this.livesEl = this.q('[data-ref="lives"]');
+    this.waveEl = this.q('[data-ref="wave"]');
+    this.bestWaveEl = this.q('[data-ref="bestWave"]');
+    this.waveDescEl = this.q('[data-ref="waveDesc"]');
+    this.enemiesEl = this.q('[data-ref="enemies"]');
+    this.codexFormulaEl = this.q('[data-ref="codexFormula"]');
+    this.startWaveBtn = this.q('[data-ref="startWave"]') as HTMLButtonElement;
+    this.autoWaveBtn = this.q('[data-ref="autoWave"]') as HTMLButtonElement;
+    this.speedBtn = this.q('[data-ref="speed"]') as HTMLButtonElement;
+    this.pauseBtn = this.q('[data-ref="pause"]') as HTMLButtonElement;
+    this.muteBtn = this.q('[data-ref="mute"]') as HTMLButtonElement;
+    this.buildButtons = {
+      archer: this.q('[data-ref="build-archer"]') as HTMLButtonElement,
+      frost: this.q('[data-ref="build-frost"]') as HTMLButtonElement,
+      cannon: this.q('[data-ref="build-cannon"]') as HTMLButtonElement,
+      lightning: this.q('[data-ref="build-lightning"]') as HTMLButtonElement,
+    };
+    this.cancelBuildBtn = this.q(
+      '[data-ref="cancelBuild"]'
+    ) as HTMLButtonElement;
+    this.inspectorEl = this.q('[data-ref="inspector"]');
+    this.codexEl = this.q('[data-ref="codex"]');
+    this.noticeEl = this.q('[data-ref="notice"]');
+    this.modalEl = this.q('[data-ref="modal"]');
+    this.modalTitleEl = this.q('[data-ref="modalTitle"]');
+    this.modalBodyEl = this.q('[data-ref="modalBody"]');
+
+    // Event listeners
+    this.startWaveBtn.addEventListener('click', () =>
+      this.engine?.startNextWave()
+    );
+    this.autoWaveBtn.addEventListener('click', () =>
+      this.engine?.toggleAutoWave()
+    );
+    this.speedBtn.addEventListener('click', () => this.engine?.toggleSpeed());
+    this.pauseBtn.addEventListener('click', () => this.engine?.togglePause());
+    this.muteBtn.addEventListener('click', () => this.engine?.toggleMute());
+
+    for (const type of TOWER_ORDER) {
+      this.buildButtons[type].addEventListener('click', () =>
+        this.engine?.selectBuildType(type)
+      );
+    }
+    this.cancelBuildBtn.addEventListener('click', () =>
+      this.engine?.selectBuildType(null)
+    );
+
+    this.root.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement).closest(
+        '[data-action]'
+      ) as HTMLElement | null;
+      if (!target) return;
+      const action = target.dataset.action;
+      if (action === 'resetCam') {
+        this.engine?.resetCamera();
+      } else if (action === 'toggleCodex') {
+        this.showCodex = !this.showCodex;
+        this.codexEl.classList.toggle('visible', this.showCodex);
+      } else if (action === 'upgrade') {
+        this.engine?.upgradeSelectedTower();
+      } else if (action === 'sell') {
+        this.engine?.sellSelectedTower();
+      } else if (action === 'focus') {
+        this.engine?.focusSelectedTower();
+      } else if (action === 'close') {
+        this.engine?.selectBuildType(null);
+      } else if (action === 'restart') {
+        this.engine?.restartGame();
+      }
+    });
+  }
+
+  private q(selector: string): HTMLElement {
+    const el = this.root.querySelector(selector);
+    if (!el) throw new Error(`Missing HUD element: ${selector}`);
+    return el as HTMLElement;
+  }
+}
