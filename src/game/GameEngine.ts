@@ -85,10 +85,15 @@ interface EnemyEntity {
   totalProgress: number;
   walkCycle: number;
   hitFlashTimer: number;
+  hitFlashColor: number;
   bleeding: boolean;
   bleedDripTimer: number;
   chillTimer: number;
   chillFactor: number;
+  shockTimer: number;
+  shockDuration: number;
+  shockStrength: number;
+  shockSparkTimer: number;
   lastDamagedBy: TowerEntity | null;
   alive: boolean;
   visual: EnemyVisual;
@@ -1179,10 +1184,15 @@ export class GameEngine {
       totalProgress: 0,
       walkCycle: Math.random() * 10,
       hitFlashTimer: 0,
+      hitFlashColor: INK_PALETTE.cinnabarBright,
       bleeding: false,
       bleedDripTimer: 0,
       chillTimer: 0,
       chillFactor: 0,
+      shockTimer: 0,
+      shockDuration: 0.6,
+      shockStrength: 0,
+      shockSparkTimer: 0,
       lastDamagedBy: null,
       alive: true,
       visual,
@@ -1201,15 +1211,46 @@ export class GameEngine {
         continue;
       }
 
-      // Hit flash decay
+      // Hit flash & residual electric shock highlight
       if (e.hitFlashTimer > 0) {
-        e.hitFlashTimer -= dt;
-        const flashIntensity = e.hitFlashTimer > 0 ? 0.55 : 0;
+        e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
+      }
+
+      // Residual crackling lightning arcs ("丝丝雷") on struck demons
+      if (e.shockTimer > 0) {
+        e.shockTimer = Math.max(0, e.shockTimer - dt);
+        const ratio = e.shockDuration > 0 ? e.shockTimer / e.shockDuration : 0;
+        const activeStrength =
+          e.shockTimer > 0 ? e.shockStrength * Math.min(1, ratio * 1.45) : 0;
+        e.visual.setShocked(activeStrength);
+
+        e.shockSparkTimer -= dt;
+        if (e.shockTimer > 0 && e.shockSparkTimer <= 0) {
+          e.shockSparkTimer = 0.14 + Math.random() * 0.09;
+          const sparkPos = e.visual.root.position.clone();
+          sparkPos.y += e.type === 'golem' ? 1.35 : e.type === 'soldier' ? 1.05 : 0.62;
+          this.effects.spawnShockCrackle(sparkPos, e.shockStrength > 1.05);
+        }
+      }
+
+      // Apply emissive highlight: crisp hit flash takes priority, else subtle electric crackle shimmer
+      if (e.hitFlashTimer > 0) {
         for (const m of e.visual.hitFlashMaterials) {
-          m.emissive.setHex(
-            flashIntensity > 0 ? INK_PALETTE.cinnabarBright : 0x000000
-          );
-          m.emissiveIntensity = flashIntensity;
+          m.emissive.setHex(e.hitFlashColor);
+          m.emissiveIntensity = 0.58;
+        }
+      } else if (e.shockTimer > 0) {
+        const pulse = 0.22 + 0.24 * (0.5 + 0.5 * Math.sin(this.totalElapsed * 55));
+        for (const m of e.visual.hitFlashMaterials) {
+          m.emissive.setHex(0xffe885);
+          m.emissiveIntensity = pulse;
+        }
+      } else {
+        for (const m of e.visual.hitFlashMaterials) {
+          if (m.emissiveIntensity !== 0) {
+            m.emissive.setHex(0x000000);
+            m.emissiveIntensity = 0;
+          }
         }
       }
 
@@ -1554,7 +1595,17 @@ export class GameEngine {
           1,
           Math.round(stats.damage * Math.pow(0.88, jumpIndex))
         );
-        this.damageEnemy(current, hopDmg, tower);
+        const isPrimaryStrike = jumpIndex === 0;
+        const shockDuration = isPrimaryStrike ? 0.72 : 0.56;
+        current.shockTimer = Math.max(current.shockTimer, shockDuration);
+        current.shockDuration = Math.max(current.shockDuration, shockDuration);
+        current.shockStrength = Math.max(
+          current.shockStrength,
+          isPrimaryStrike ? 1.25 : 0.92
+        );
+        current.shockSparkTimer = 0.06;
+        current.visual.setShocked(current.shockStrength);
+        this.damageEnemy(current, hopDmg, tower, 0xfff0a0);
 
         // Find nearest alive un-hit demon within chainRange
         let nextTarget: EnemyEntity | null = null;
@@ -1727,11 +1778,13 @@ export class GameEngine {
   private damageEnemy(
     enemy: EnemyEntity,
     amount: number,
-    sourceTower: TowerEntity
+    sourceTower: TowerEntity,
+    flashColor = INK_PALETTE.cinnabarBright
   ): void {
     if (!enemy.alive) return;
     enemy.hp -= amount;
-    enemy.hitFlashTimer = 0.12;
+    enemy.hitFlashTimer = 0.14;
+    enemy.hitFlashColor = flashColor;
     enemy.lastDamagedBy = sourceTower;
     const hpRatio = enemy.hp / enemy.maxHp;
     enemy.visual.setHpRatio(hpRatio);

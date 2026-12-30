@@ -309,6 +309,18 @@ export class InkEffectsManager {
     });
   }
 
+  spawnShockCrackle(pos: THREE.Vector3, isPrimary = false): void {
+    const count = isPrimary ? 3 : 2;
+    this.spawnBurst(
+      pos,
+      count,
+      Math.random() > 0.4 ? 0xfff5b0 : 0x8ce8ff,
+      2.6,
+      0.22,
+      isPrimary ? 0.55 : 0.42
+    );
+  }
+
   spawnBleedTriggerBurst(pos: THREE.Vector3, isHeavy = false): void {
     const count = isHeavy ? 14 : 9;
     this.spawnBurst(pos, count, 0xc81a18, 2.8, 0.48, isHeavy ? 0.95 : 0.72);

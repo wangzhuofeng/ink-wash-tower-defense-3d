@@ -16,6 +16,7 @@ export interface EnemyVisual {
   setHpRatio: (ratio: number) => void;
   setBleeding: (bleeding: boolean) => void;
   setChilled: (chilled: boolean) => void;
+  setShocked: (intensity: number) => void;
 }
 
 interface BleedDropState {
@@ -102,6 +103,11 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
   bleedGroup.visible = false;
   bodyGroup.add(bleedGroup);
 
+  // Body-mounted crackling residual lightning arcs (丝丝雷电弧缠绕)
+  const shockOverlay = buildShockArcOverlay(type);
+  shockOverlay.group.visible = false;
+  bodyGroup.add(shockOverlay.group);
+
   // Icy cyan-jade frost ring & crystalline chill spikes around feet when slowed by Frost Pavilion
   const chillGroup = new THREE.Group();
   chillGroup.visible = false;
@@ -141,6 +147,7 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
 
   let isBleeding = false;
   let isChilled = false;
+  let shockIntensity = 0;
 
   const setHpRatio = (ratio: number) => {
     const clamped = Math.max(0, Math.min(1, ratio));
@@ -162,11 +169,23 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
     chillGroup.visible = chilled;
   };
 
+  const setShocked = (intensity: number) => {
+    shockIntensity = Math.max(0, intensity);
+    shockOverlay.group.visible = shockIntensity > 0.01;
+  };
+
   const wrappedAnimate = (time: number, walkCycle: number) => {
     bodyGroup.rotation.set(0, 0, 0);
+    bodyGroup.position.x = 0;
     animateFn(time, walkCycle);
     if (isChilled) {
       chillGroup.rotation.y = time * 1.6;
+    }
+    if (shockIntensity > 0.01) {
+      // Crisp electric micro-tremor & high-frequency crackling arcs wrapped around body
+      const clamped = Math.min(1.25, shockIntensity);
+      bodyGroup.position.x = Math.sin(time * 78) * 0.032 * clamped;
+      shockOverlay.update(time, clamped);
     }
     if (isBleeding) {
       // Subtle wounded limp & hunched lean
@@ -203,7 +222,182 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
     setHpRatio,
     setBleeding,
     setChilled,
+    setShocked,
   };
+}
+
+/**
+ * Builds crackling 3D residual lightning filaments ("丝丝雷") wrapping a monster's torso
+ * using both crisp visible thin bolt segments and wispy outer stray arcs.
+ */
+function buildShockArcOverlay(type: EnemyType): {
+  group: THREE.Group;
+  update: (time: number, intensity: number) => void;
+} {
+  const group = new THREE.Group();
+  const radius = type === 'golem' ? 0.88 : type === 'soldier' ? 0.56 : 0.48;
+  const centerY = type === 'golem' ? 1.32 : type === 'soldier' ? 1.08 : 0.62;
+  const halfH = type === 'golem' ? 0.88 : type === 'soldier' ? 0.62 : 0.36;
+
+  // 1. Crisp 3D thin jagged bolt filaments (visible even on high-DPI / macOS Metal)
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: 0xfff7c2,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const cyanMat = new THREE.MeshBasicMaterial({
+    color: 0x8ce8ff,
+    transparent: true,
+    opacity: 0.82,
+  });
+
+  const filamentCount = 5;
+  const segsPerFilament = 4;
+  const unitCyl = new THREE.CylinderGeometry(
+    type === 'golem' ? 0.028 : 0.021,
+    type === 'golem' ? 0.028 : 0.021,
+    1,
+    4
+  );
+  const filaments: THREE.Mesh[][] = [];
+
+  for (let f = 0; f < filamentCount; f++) {
+    const segs: THREE.Mesh[] = [];
+    const mat = f % 2 === 0 ? coreMat : cyanMat;
+    for (let s = 0; s < segsPerFilament; s++) {
+      const m = new THREE.Mesh(unitCyl, mat);
+      group.add(m);
+      segs.push(m);
+    }
+    filaments.push(segs);
+  }
+
+  // 2. Extra wispy outer stray arc lines (LineSegments)
+  const strayCount = 12;
+  const strayCoords = new Float32Array(strayCount * 6);
+  const strayGeo = new THREE.BufferGeometry();
+  strayGeo.setAttribute('position', new THREE.BufferAttribute(strayCoords, 3));
+  const strayMat = new THREE.LineBasicMaterial({
+    color: 0xfff5b0,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const strayLines = new THREE.LineSegments(strayGeo, strayMat);
+  group.add(strayLines);
+
+  // 3. Tiny crackling spark nodes popping around the silhouette
+  const sparkGeo = new THREE.OctahedronGeometry(
+    type === 'golem' ? 0.11 : 0.075,
+    0
+  );
+  const sparkNodes: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const sp = new THREE.Mesh(sparkGeo, i % 2 === 0 ? coreMat : cyanMat);
+    group.add(sp);
+    sparkNodes.push(sp);
+  }
+
+  const up = new THREE.Vector3(0, 1, 0);
+  const aVec = new THREE.Vector3();
+  const bVec = new THREE.Vector3();
+  const diff = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+
+  let lastJitterStep = -1;
+
+  const update = (time: number, intensity: number) => {
+    // Re-jitter jagged bolt paths at ~22 Hz for lively crackling electric motion
+    const step = Math.floor(time * 22);
+    const fade = Math.min(1, intensity);
+    const flicker = 0.72 + 0.28 * Math.sin(time * 54);
+    coreMat.opacity = Math.min(1, 0.96 * fade * flicker);
+    cyanMat.opacity = Math.min(1, 0.85 * fade * flicker);
+    strayMat.opacity = Math.min(1, 0.82 * fade);
+
+    if (step !== lastJitterStep) {
+      lastJitterStep = step;
+
+      // Update each wrapping jagged filament around the torso
+      for (let f = 0; f < filamentCount; f++) {
+        const segs = filaments[f];
+        const baseAngle = Math.random() * Math.PI * 2;
+        const arcSpan = (0.75 + Math.random() * 0.85) * (f % 2 === 0 ? 1 : -1);
+        const yStart = centerY - halfH * (0.4 + Math.random() * 0.55);
+        const yEnd = centerY + halfH * (0.4 + Math.random() * 0.55);
+        const thicknessBoost = intensity > 1.05 ? 1.32 : 0.95;
+
+        let prevX = 0;
+        let prevY = 0;
+        let prevZ = 0;
+
+        for (let s = 0; s <= segsPerFilament; s++) {
+          const t = s / segsPerFilament;
+          const ang = baseAngle + arcSpan * t + (Math.random() - 0.5) * 0.35;
+          const r = radius * (0.94 + Math.random() * 0.28);
+          const x = Math.cos(ang) * r;
+          const y = THREE.MathUtils.lerp(yStart, yEnd, t) + (Math.random() - 0.5) * 0.22;
+          const z = Math.sin(ang) * r;
+
+          if (s > 0) {
+            aVec.set(prevX, prevY, prevZ);
+            bVec.set(x, y, z);
+            diff.subVectors(bVec, aVec);
+            const len = diff.length();
+            const segMesh = segs[s - 1];
+            if (len > 0.001) {
+              mid.addVectors(aVec, bVec).multiplyScalar(0.5);
+              segMesh.position.copy(mid);
+              segMesh.quaternion.setFromUnitVectors(up, diff.normalize());
+              segMesh.scale.set(thicknessBoost, len, thicknessBoost);
+              segMesh.visible = true;
+            } else {
+              segMesh.visible = false;
+            }
+          }
+          prevX = x;
+          prevY = y;
+          prevZ = z;
+        }
+      }
+
+      // Update wispy stray crackle lines jumping outward
+      const posAttr = strayGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < strayCount; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const y0 = centerY + (Math.random() - 0.5) * halfH * 1.8;
+        const r0 = radius * (0.85 + Math.random() * 0.2);
+        const x0 = Math.cos(ang) * r0;
+        const z0 = Math.sin(ang) * r0;
+
+        const r1 = r0 + 0.16 + Math.random() * 0.28;
+        const ang1 = ang + (Math.random() - 0.5) * 0.5;
+        strayCoords[i * 6] = x0;
+        strayCoords[i * 6 + 1] = y0;
+        strayCoords[i * 6 + 2] = z0;
+        strayCoords[i * 6 + 3] = Math.cos(ang1) * r1;
+        strayCoords[i * 6 + 4] = y0 + (Math.random() - 0.5) * 0.34;
+        strayCoords[i * 6 + 5] = Math.sin(ang1) * r1;
+      }
+      posAttr.needsUpdate = true;
+
+      // Pop tiny bright spark crystals at random points on the body
+      for (let i = 0; i < sparkNodes.length; i++) {
+        const sp = sparkNodes[i];
+        const ang = Math.random() * Math.PI * 2;
+        const r = radius * (0.95 + Math.random() * 0.22);
+        sp.position.set(
+          Math.cos(ang) * r,
+          centerY + (Math.random() - 0.5) * halfH * 1.7,
+          Math.sin(ang) * r
+        );
+        sp.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+        const s = (0.65 + Math.random() * 0.7) * (intensity > 1.05 ? 1.2 : 0.9);
+        sp.scale.setScalar(s);
+      }
+    }
+  };
+
+  return { group, update };
 }
 
 /**
