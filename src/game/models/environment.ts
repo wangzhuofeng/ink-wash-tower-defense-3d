@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { InterpolatedAtmosphere } from '../atmosphere';
 import {
   INK_PALETTE,
   addInkOutline,
@@ -7,7 +8,7 @@ import {
   createInkToonMaterial,
   getRiverCenterX,
 } from '../inkMaterials';
-import { PATH_WAYPOINTS } from '../types';
+import { GraphicsQuality, PATH_WAYPOINTS } from '../types';
 
 export interface EnvironmentHandles {
   group: THREE.Group;
@@ -15,7 +16,12 @@ export interface EnvironmentHandles {
   portalRing: THREE.Mesh;
   lanternLights: THREE.Mesh[];
   citadelBanner: THREE.Mesh;
-  update: (time: number) => void;
+  update: (
+    time: number,
+    dt: number,
+    atmo: InterpolatedAtmosphere,
+    quality: GraphicsQuality
+  ) => void;
 }
 
 /**
@@ -223,15 +229,121 @@ export function createInkEnvironment(): EnvironmentHandles {
     [17.4, 5.2],
     [-16.2, -7.8],
   ];
+  const lanternPointLights: THREE.PointLight[] = [];
   stoneLanternSpots.forEach(([x, z]) => {
     const { lantern, glow } = createStoneLantern();
     lantern.position.set(x, 0, z);
     group.add(lantern);
     lanternLights.push(glow);
+
+    const pt = new THREE.PointLight(0xffa458, 0, 11, 1.7);
+    pt.position.set(x, 1.45, z);
+    group.add(pt);
+    lanternPointLights.push(pt);
   });
 
-  const update = (time: number) => {
-    waterTex.offset.y = -time * 0.14;
+  // Warm palace lantern glow lighting the Citadel Gatehouse at dusk & night
+  const citadelLamp = new THREE.PointLight(0xff964a, 0, 16, 1.5);
+  citadelLamp.position.set(18.6, 3.0, 3.0);
+  group.add(citadelLamp);
+  lanternPointLights.push(citadelLamp);
+
+  // 11. Nocturnal Ink-Wash Pale Moon (孤月) fading in during night battles
+  const moonGroup = new THREE.Group();
+  moonGroup.position.set(-46, 44, -74);
+  moonGroup.lookAt(0, 4, 0);
+  const moonCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xf6eed8,
+    transparent: true,
+    opacity: 0,
+    fog: false,
+  });
+  const moonCore = new THREE.Mesh(new THREE.CircleGeometry(6.8, 32), moonCoreMat);
+  moonGroup.add(moonCore);
+  const moonHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xc9d9e8,
+    transparent: true,
+    opacity: 0,
+    fog: false,
+  });
+  const moonHalo = new THREE.Mesh(new THREE.RingGeometry(6.8, 12.2, 32), moonHaloMat);
+  moonHalo.position.z = -0.1;
+  moonGroup.add(moonHalo);
+  group.add(moonGroup);
+
+  // 12. 3D Slanted Ink Rain Streaks (烟雨江南斜雨丝)
+  const rainCount = 300;
+  const rainCoords = new Float32Array(rainCount * 6);
+  const rainOrigins: Array<{ x: number; y: number; z: number; speed: number }> = [];
+  for (let i = 0; i < rainCount; i++) {
+    const x = (Math.random() - 0.5) * 56;
+    const y = Math.random() * 24;
+    const z = (Math.random() - 0.5) * 44;
+    const speed = 18 + Math.random() * 9;
+    rainOrigins.push({ x, y, z, speed });
+    rainCoords[i * 6] = x;
+    rainCoords[i * 6 + 1] = y;
+    rainCoords[i * 6 + 2] = z;
+    rainCoords[i * 6 + 3] = x - 0.32;
+    rainCoords[i * 6 + 4] = y - 1.35;
+    rainCoords[i * 6 + 5] = z + 0.14;
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainCoords, 3));
+  const rainMat = new THREE.LineBasicMaterial({
+    color: 0x6c807d,
+    transparent: true,
+    opacity: 0,
+  });
+  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+  rainLines.visible = false;
+  group.add(rainLines);
+
+  // 13. River Surface Raindrop Ripples (溪面雨滴涟漪)
+  const rippleCount = 16;
+  const rippleGeo = new THREE.RingGeometry(0.14, 0.21, 18);
+  const ripples: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    phase: number;
+    speed: number;
+  }> = [];
+  for (let i = 0; i < rippleCount; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xeaf2ee,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(rippleGeo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    const rz = -22 + Math.random() * 44;
+    mesh.position.set(
+      getRiverCenterX(rz) + (Math.random() - 0.5) * 2.3,
+      -0.23,
+      rz
+    );
+    mesh.visible = false;
+    group.add(mesh);
+    ripples.push({
+      mesh,
+      mat,
+      phase: Math.random(),
+      speed: 0.75 + Math.random() * 0.55,
+    });
+  }
+
+  const update = (
+    time: number,
+    dt: number,
+    atmo: InterpolatedAtmosphere,
+    quality: GraphicsQuality
+  ) => {
+    waterTex.offset.y = -time * (0.14 + atmo.rainIntensity * 0.08);
+    skyMat.color.copy(atmo.skyTint);
+    waterMat.color.copy(atmo.waterTint);
+
     portalRing.rotation.z = time * 0.7;
     const pulse = 1 + Math.sin(time * 2.8) * 0.06;
     portalRing.scale.setScalar(pulse);
@@ -239,10 +351,88 @@ export function createInkEnvironment(): EnvironmentHandles {
     banner.rotation.z = Math.sin(time * 2.6) * 0.08;
     banner.rotation.y = Math.cos(time * 1.9) * 0.12;
 
+    // Moon visibility
+    moonGroup.visible = atmo.moonOpacity > 0.01;
+    if (moonGroup.visible) {
+      moonCoreMat.opacity = atmo.moonOpacity * 0.92;
+      moonHaloMat.opacity = atmo.moonOpacity * 0.24;
+    }
+
+    // Lantern emissive mesh flicker & dynamic PointLights at dusk/night
+    const glowBoost = 0.85 + atmo.lanternGlow * 0.4;
     lanternLights.forEach((l, idx) => {
       const flicker = 0.88 + Math.sin(time * 4.5 + idx * 1.7) * 0.12;
-      l.scale.setScalar(flicker);
+      l.scale.setScalar(flicker * glowBoost);
+      const mat = l.material as THREE.MeshBasicMaterial;
+      mat.color.setRGB(
+        Math.min(1, 0.88 + atmo.lanternGlow * 0.12),
+        Math.min(1, 0.36 + atmo.lanternGlow * 0.36),
+        0.22 + atmo.lanternGlow * 0.12
+      );
     });
+
+    const enablePointLights = quality === 'high' && atmo.lanternGlow > 0.18;
+    lanternPointLights.forEach((pt, idx) => {
+      if (!enablePointLights) {
+        pt.intensity = 0;
+        return;
+      }
+      const isCitadel = idx === lanternPointLights.length - 1;
+      const flicker = 0.92 + Math.sin(time * 5.2 + idx * 2.1) * 0.08;
+      const maxIntensity = isCitadel ? 5.2 : 3.4;
+      pt.intensity = Math.max(0, (atmo.lanternGlow - 0.15) / 0.85) * maxIntensity * flicker;
+    });
+
+    // Slanted 3D ink rain streaks & river raindrop ripples
+    const rainActive = atmo.rainIntensity > 0.02;
+    rainLines.visible = rainActive;
+    if (rainActive) {
+      const activeStreaks = quality === 'smooth' ? Math.floor(rainCount * 0.5) : rainCount;
+      rainGeo.setDrawRange(0, activeStreaks * 2);
+      rainMat.opacity = atmo.rainIntensity * (quality === 'smooth' ? 0.36 : 0.48);
+
+      const posAttr = rainGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < activeStreaks; i++) {
+        const r = rainOrigins[i];
+        r.y -= r.speed * dt;
+        r.x -= r.speed * 0.22 * dt;
+        r.z += r.speed * 0.09 * dt;
+        if (r.y < 0) {
+          r.y = 21 + Math.random() * 5;
+          r.x = (Math.random() - 0.5) * 56;
+          r.z = (Math.random() - 0.5) * 44;
+        }
+        rainCoords[i * 6] = r.x;
+        rainCoords[i * 6 + 1] = r.y;
+        rainCoords[i * 6 + 2] = r.z;
+        rainCoords[i * 6 + 3] = r.x - 0.32;
+        rainCoords[i * 6 + 4] = r.y - 1.35;
+        rainCoords[i * 6 + 5] = r.z + 0.14;
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    const activeRipples = quality === 'smooth' ? 8 : rippleCount;
+    for (let i = 0; i < rippleCount; i++) {
+      const rp = ripples[i];
+      if (!rainActive || i >= activeRipples) {
+        rp.mesh.visible = false;
+        continue;
+      }
+      rp.mesh.visible = true;
+      rp.phase += dt * rp.speed;
+      if (rp.phase >= 1) {
+        rp.phase -= 1;
+        const rz = -22 + Math.random() * 44;
+        rp.mesh.position.set(
+          getRiverCenterX(rz) + (Math.random() - 0.5) * 2.3,
+          -0.23,
+          rz
+        );
+      }
+      rp.mesh.scale.setScalar(0.35 + rp.phase * 2.4);
+      rp.mat.opacity = atmo.rainIntensity * 0.6 * (1 - rp.phase);
+    }
   };
 
   return {

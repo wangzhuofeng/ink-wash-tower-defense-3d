@@ -1,5 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import {
+  ATMOSPHERE_ORDER,
+  ATMOSPHERE_PRESETS,
+  InterpolatedAtmosphere,
+  createAtmosphereState,
+  getAutoAtmosphereForWave,
+  lerpAtmosphereToward,
+} from './atmosphere';
 import { InkAudio } from './audio';
 import {
   InkEffectsManager,
@@ -16,15 +24,19 @@ import {
   createTowerVisual,
 } from './models/towers';
 import {
+  AtmosphereId,
+  AtmosphereMode,
   BUILD_PADS,
   ENEMY_CONFIGS,
   EnemyType,
   GAME_SPEED_STEPS,
   GameSnapshot,
   GameSpeed,
+  GraphicsQuality,
   INITIAL_GOLD,
   INITIAL_LIVES,
   PATH_WAYPOINTS,
+  ScrollBannerEvent,
   TOWER_CONFIGS,
   TowerLevelStats,
   TowerSnapshot,
@@ -110,6 +122,7 @@ interface SpawnTicket {
 export interface EngineCallbacks {
   onStateChange: (snapshot: GameSnapshot) => void;
   onNotice: (text: string, tone?: 'info' | 'warn' | 'good') => void;
+  onScrollBanner?: (event: ScrollBannerEvent) => void;
 }
 
 const DEFAULT_CAM_POS = new THREE.Vector3(-4, 24, 29);
@@ -128,6 +141,16 @@ export class GameEngine {
   private readonly env: EnvironmentHandles;
   private readonly effects: InkEffectsManager;
   private readonly audio = new InkAudio();
+
+  private readonly fog: THREE.FogExp2;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
+
+  private atmosphereMode: AtmosphereMode = 'auto';
+  private activeAtmosphere: AtmosphereId = 'dawn';
+  private readonly currentAtmo: InterpolatedAtmosphere = createAtmosphereState('dawn');
+  private quality: GraphicsQuality = 'high';
 
   private readonly pads: BuildPadRuntime[] = [];
   private readonly towers: TowerEntity[] = [];
@@ -205,16 +228,19 @@ export class GameEngine {
     }
 
     // 1. Renderer
+    this.quality = this.loadQuality();
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, this.quality === 'high' ? 2 : 1.25)
+    );
     const initW = canvas.clientWidth || window.innerWidth;
     const initH = canvas.clientHeight || window.innerHeight;
     this.renderer.setSize(initW, initH, false);
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = this.quality === 'high';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -222,7 +248,8 @@ export class GameEngine {
     // 2. Scene & Ink-wash Fog (留白远山雾气)
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(INK_PALETTE.paperBg);
-    this.scene.fog = new THREE.FogExp2(INK_PALETTE.paperBg, 0.0115);
+    this.fog = new THREE.FogExp2(INK_PALETTE.paperBg, 0.0115);
+    this.scene.fog = this.fog;
 
     // 3. Camera & Free 360° OrbitControls
     this.camera = new THREE.PerspectiveCamera(44, initW / initH, 0.3, 260);
@@ -250,27 +277,27 @@ export class GameEngine {
       this.camAnim = null;
     });
 
-    // 4. Lighting (Soft warm Xuan-paper daylight + subtle cool ink fill)
-    const hemiLight = new THREE.HemisphereLight(0xfaf4e6, 0x8d897c, 1.05);
-    this.scene.add(hemiLight);
+    // 4. Lighting (Dynamic time-of-day ink-wash daylight, sunset, and moonlight)
+    this.hemiLight = new THREE.HemisphereLight(0xfaf4e6, 0x8d897c, 1.05);
+    this.scene.add(this.hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xfff5e2, 1.45);
-    sunLight.position.set(22, 34, 18);
-    sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(2048, 2048);
-    sunLight.shadow.camera.near = 5;
-    sunLight.shadow.camera.far = 95;
+    this.sunLight = new THREE.DirectionalLight(0xfff5e2, 1.45);
+    this.sunLight.position.set(22, 34, 18);
+    this.sunLight.castShadow = this.quality === 'high';
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 5;
+    this.sunLight.shadow.camera.far = 95;
     const d = 28;
-    sunLight.shadow.camera.left = -d;
-    sunLight.shadow.camera.right = d;
-    sunLight.shadow.camera.top = d;
-    sunLight.shadow.camera.bottom = -d;
-    sunLight.shadow.bias = -0.0005;
-    this.scene.add(sunLight);
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.bias = -0.0005;
+    this.scene.add(this.sunLight);
 
-    const rimLight = new THREE.DirectionalLight(0x9fb8b3, 0.42);
-    rimLight.position.set(-25, 16, -20);
-    this.scene.add(rimLight);
+    this.rimLight = new THREE.DirectionalLight(0x9fb8b3, 0.42);
+    this.rimLight.position.set(-25, 16, -20);
+    this.scene.add(this.rimLight);
 
     // 5. Environment & Effects
     this.env = createInkEnvironment();
@@ -347,6 +374,41 @@ export class GameEngine {
     }
   }
 
+  private loadQuality(): GraphicsQuality {
+    try {
+      const saved = window.localStorage.getItem('ink_td_quality');
+      return saved === 'smooth' ? 'smooth' : 'high';
+    } catch {
+      return 'high';
+    }
+  }
+
+  private saveQuality(q: GraphicsQuality): void {
+    try {
+      window.localStorage.setItem('ink_td_quality', q);
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  private syncActiveAtmosphere(announceScroll = false): void {
+    const nextId: AtmosphereId =
+      this.atmosphereMode === 'auto'
+        ? getAutoAtmosphereForWave(this.waveNumber)
+        : this.atmosphereMode;
+    const changed = nextId !== this.activeAtmosphere;
+    this.activeAtmosphere = nextId;
+    if (changed && announceScroll) {
+      const preset = ATMOSPHERE_PRESETS[nextId];
+      this.callbacks.onScrollBanner?.({
+        seal: preset.sealText,
+        title: `天时流转 · ${preset.name}`,
+        subtitle: preset.poetry,
+        tone: 'atmosphere',
+      });
+    }
+  }
+
   // ---- Public API for HUD ----
 
   public selectBuildType(type: TowerType | null): void {
@@ -382,9 +444,67 @@ export class GameEngine {
     this.status = 'playing';
     this.paused = false;
     this.audio.playWaveStart();
+
+    // Update dynamic time-of-day & trigger traditional ink scroll banner on milestone or weather shift
+    const prevAtmo = this.activeAtmosphere;
+    this.syncActiveAtmosphere(false);
+    const atmoPreset = ATMOSPHERE_PRESETS[this.activeAtmosphere];
+
+    if (waveDef.isMilestone) {
+      this.callbacks.onScrollBanner?.({
+        seal: '阵',
+        title: `第 ${waveDef.waveNumber} 波 · ${waveDef.name}`,
+        subtitle: `${atmoPreset.name} · ${waveDef.subtitle}`,
+        tone: 'milestone',
+      });
+    } else if (this.activeAtmosphere !== prevAtmo) {
+      this.callbacks.onScrollBanner?.({
+        seal: atmoPreset.sealText,
+        title: `天时流转 · ${atmoPreset.name}`,
+        subtitle: `${atmoPreset.poetry} · 第 ${waveDef.waveNumber} 波来袭`,
+        tone: 'atmosphere',
+      });
+    }
+
     this.callbacks.onNotice(
       `第 ${waveDef.waveNumber} 波 · ${waveDef.name}`,
       waveDef.isMilestone ? 'warn' : 'info'
+    );
+    this.emitState();
+  }
+
+  public cycleAtmosphereMode(): void {
+    const modes: AtmosphereMode[] = ['auto', ...ATMOSPHERE_ORDER];
+    const idx = modes.indexOf(this.atmosphereMode);
+    this.atmosphereMode = modes[(idx + 1) % modes.length];
+    this.syncActiveAtmosphere(false);
+    const preset = ATMOSPHERE_PRESETS[this.activeAtmosphere];
+    this.callbacks.onNotice(
+      this.atmosphereMode === 'auto'
+        ? `天时已切回自动流转（当前：${preset.name}）`
+        : `天时已定格：${preset.name} · ${preset.poetry}`,
+      'info'
+    );
+    this.emitState();
+  }
+
+  public toggleQuality(): void {
+    this.quality = this.quality === 'high' ? 'smooth' : 'high';
+    this.saveQuality(this.quality);
+
+    const isHigh = this.quality === 'high';
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, isHigh ? 2 : 1.25));
+    this.renderer.shadowMap.enabled = isHigh;
+    this.sunLight.castShadow = isHigh;
+    this.renderer.shadowMap.needsUpdate = true;
+
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false);
+
+    this.callbacks.onNotice(
+      isHigh ? '已切换至高画质（柔光阴影 · 宫灯点光 · 宣纸肌理）' : '已切换至流畅模式（精简阴影与粒子，适合高波次同屏）',
+      'info'
     );
     this.emitState();
   }
@@ -505,6 +625,7 @@ export class GameEngine {
     this.selectedTower = null;
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
+    this.syncActiveAtmosphere(false);
 
     this.updateSelectionVisuals();
     this.resetCamera();
@@ -830,7 +951,16 @@ export class GameEngine {
 
     // Camera controls & keyboard pan always work smoothly even when paused!
     this.updateCameraControls(rawDt);
-    this.env.update(this.totalElapsed);
+
+    // Smoothly interpolate time-of-day lighting, fog, sky, lanterns & rain
+    lerpAtmosphereToward(
+      this.currentAtmo,
+      this.activeAtmosphere,
+      Math.min(1, rawDt * 1.45)
+    );
+    this.applyAtmosphereToScene();
+    this.env.update(this.totalElapsed, rawDt, this.currentAtmo, this.quality);
+    this.effects.setAtmosphereMotes(this.currentAtmo.moteColor, this.quality);
 
     // Simulation step
     const simDt =
@@ -853,6 +983,26 @@ export class GameEngine {
     this.effects.update(simDt > 0 ? simDt : rawDt * 0.3, this.totalElapsed);
     this.renderer.render(this.scene, this.camera);
   };
+
+  private applyAtmosphereToScene(): void {
+    const a = this.currentAtmo;
+    (this.scene.background as THREE.Color).copy(a.fogColor);
+    this.fog.color.copy(a.fogColor);
+    this.fog.density = a.fogDensity;
+
+    this.hemiLight.color.copy(a.hemiSky);
+    this.hemiLight.groundColor.copy(a.hemiGround);
+    this.hemiLight.intensity = a.hemiIntensity;
+
+    this.sunLight.color.copy(a.sunColor);
+    this.sunLight.intensity = a.sunIntensity;
+    this.sunLight.position.copy(a.sunPos);
+
+    this.rimLight.color.copy(a.rimColor);
+    this.rimLight.intensity = a.rimIntensity;
+
+    this.renderer.toneMappingExposure = a.exposure;
+  }
 
   private updateCameraControls(dt: number): void {
     // Smooth camera preset animation
@@ -1654,6 +1804,9 @@ export class GameEngine {
         : null,
       muted: this.audio.muted,
       kills: this.kills,
+      atmosphereMode: this.atmosphereMode,
+      activeAtmosphere: this.activeAtmosphere,
+      quality: this.quality,
     });
   }
 }

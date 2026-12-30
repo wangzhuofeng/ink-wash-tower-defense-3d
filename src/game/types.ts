@@ -6,6 +6,17 @@ export type GameSpeed = 1 | 1.25 | 1.5 | 2;
 
 export const GAME_SPEED_STEPS: readonly GameSpeed[] = [1, 1.25, 1.5, 2];
 
+export type AtmosphereId = 'dawn' | 'rain' | 'dusk' | 'night';
+export type AtmosphereMode = 'auto' | AtmosphereId;
+export type GraphicsQuality = 'high' | 'smooth';
+
+export interface ScrollBannerEvent {
+  seal: string;
+  title: string;
+  subtitle: string;
+  tone: 'milestone' | 'atmosphere';
+}
+
 export interface Vec3 {
   x: number;
   y: number;
@@ -224,4 +235,7 @@ export interface GameSnapshot {
   selectedTower: TowerSnapshot | null;
   muted: boolean;
   kills: number;
+  atmosphereMode: AtmosphereMode;
+  activeAtmosphere: AtmosphereId;
+  quality: GraphicsQuality;
 }

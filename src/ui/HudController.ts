@@ -1,7 +1,9 @@
+import { ATMOSPHERE_PRESETS } from '../game/atmosphere';
 import { GameEngine } from '../game/GameEngine';
 import {
   ENEMY_CONFIGS,
   GameSnapshot,
+  ScrollBannerEvent,
   TOWER_CONFIGS,
   TowerType,
 } from '../game/types';
@@ -19,8 +21,14 @@ export class HudController {
   private engine: GameEngine | null = null;
   private showCodex = false;
   private noticeTimer: number | null = null;
+  private scrollTimer: number | null = null;
 
   // Cached DOM references
+  private atmosphereOverlayEl!: HTMLElement;
+  private scrollBannerEl!: HTMLElement;
+  private scrollSealEl!: HTMLElement;
+  private scrollTitleEl!: HTMLElement;
+  private scrollSubEl!: HTMLElement;
   private goldEl!: HTMLElement;
   private livesEl!: HTMLElement;
   private waveEl!: HTMLElement;
@@ -32,6 +40,8 @@ export class HudController {
   private autoWaveBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private pauseBtn!: HTMLButtonElement;
+  private atmosphereBtn!: HTMLButtonElement;
+  private qualityBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
   private buildButtons!: Record<TowerType, HTMLButtonElement>;
   private cancelBuildBtn!: HTMLButtonElement;
@@ -62,6 +72,24 @@ export class HudController {
     this.noticeTimer = window.setTimeout(() => {
       this.noticeEl.classList.remove('visible');
     }, 2600);
+  }
+
+  public showScrollBanner(event: ScrollBannerEvent): void {
+    this.scrollSealEl.textContent = event.seal;
+    this.scrollTitleEl.textContent = event.title;
+    this.scrollSubEl.textContent = event.subtitle;
+    this.scrollBannerEl.dataset.tone = event.tone;
+    this.scrollBannerEl.classList.remove('visible');
+    // Force reflow so rapid consecutive unfurls replay the ink-bloom animation cleanly
+    void this.scrollBannerEl.offsetWidth;
+    this.scrollBannerEl.classList.add('visible');
+
+    if (this.scrollTimer !== null) {
+      window.clearTimeout(this.scrollTimer);
+    }
+    this.scrollTimer = window.setTimeout(() => {
+      this.scrollBannerEl.classList.remove('visible');
+    }, 2700);
   }
 
   public update(state: GameSnapshot): void {
@@ -119,6 +147,25 @@ export class HudController {
 
     this.pauseBtn.textContent = state.paused ? '继续' : '暂停';
     this.pauseBtn.classList.toggle('active', state.paused);
+
+    const atmoPreset = ATMOSPHERE_PRESETS[state.activeAtmosphere];
+    this.atmosphereBtn.textContent =
+      state.atmosphereMode === 'auto'
+        ? `天时·${atmoPreset.sealText}`
+        : `定格·${atmoPreset.name.slice(0, 2)}`;
+    this.atmosphereBtn.title = `当前天时：${atmoPreset.name}（${atmoPreset.poetry}）\n点击切换：自动流转 / 晨雾 / 烟雨 / 残阳 / 夜战`;
+    this.atmosphereBtn.classList.toggle('active', state.atmosphereMode !== 'auto');
+
+    this.qualityBtn.textContent = state.quality === 'high' ? '高画质' : '流畅';
+    this.qualityBtn.classList.toggle('active', state.quality === 'smooth');
+
+    // Sync Xuan-paper grain & ink vignette overlay with active atmosphere & quality
+    this.atmosphereOverlayEl.dataset.atmo = state.activeAtmosphere;
+    this.atmosphereOverlayEl.dataset.quality = state.quality;
+    this.atmosphereOverlayEl.style.setProperty(
+      '--vignette-color',
+      atmoPreset.vignetteColor
+    );
 
     this.muteBtn.textContent = state.muted ? '静音' : '古韵';
     this.muteBtn.classList.toggle('muted', state.muted);
@@ -247,6 +294,23 @@ export class HudController {
       .join('');
 
     this.root.innerHTML = `
+      <div class="ink-atmosphere-overlay" data-ref="atmoOverlay" data-atmo="dawn" data-quality="high">
+        <div class="xuan-paper-grain"></div>
+        <div class="ink-vignette"></div>
+      </div>
+
+      <div class="scroll-banner" data-ref="scrollBanner" data-tone="atmosphere">
+        <div class="scroll-roller left"></div>
+        <div class="scroll-canvas">
+          <div class="scroll-seal" data-ref="scrollSeal">晨</div>
+          <div class="scroll-text">
+            <div class="scroll-title" data-ref="scrollTitle"></div>
+            <div class="scroll-sub" data-ref="scrollSub"></div>
+          </div>
+        </div>
+        <div class="scroll-roller right"></div>
+      </div>
+
       <header class="hud-top">
         <div class="hud-brand ink-panel">
           <div class="brand-seal">墨</div>
@@ -277,6 +341,8 @@ export class HudController {
           <button class="ink-btn" data-ref="autoWave" title="清剿一波后自动倒计时进入下一波">连波关</button>
           <button class="ink-btn" data-ref="speed" title="循环切换 1× / 1.25× / 1.5× / 2×">1× 速</button>
           <button class="ink-btn" data-ref="pause">暂停</button>
+          <button class="ink-btn" data-ref="atmosphere" title="切换天时天气">天时·晨</button>
+          <button class="ink-btn" data-ref="quality" title="切换高画质 / 流畅模式">高画质</button>
           <button class="ink-btn" data-action="resetCam" title="快捷键 R">重置视角</button>
           <button class="ink-btn" data-ref="mute">古韵</button>
           <button class="ink-btn" data-action="toggleCodex">图鉴</button>
@@ -335,6 +401,11 @@ export class HudController {
     `;
 
     // Bind element refs
+    this.atmosphereOverlayEl = this.q('[data-ref="atmoOverlay"]');
+    this.scrollBannerEl = this.q('[data-ref="scrollBanner"]');
+    this.scrollSealEl = this.q('[data-ref="scrollSeal"]');
+    this.scrollTitleEl = this.q('[data-ref="scrollTitle"]');
+    this.scrollSubEl = this.q('[data-ref="scrollSub"]');
     this.goldEl = this.q('[data-ref="gold"]');
     this.livesEl = this.q('[data-ref="lives"]');
     this.waveEl = this.q('[data-ref="wave"]');
@@ -346,6 +417,8 @@ export class HudController {
     this.autoWaveBtn = this.q('[data-ref="autoWave"]') as HTMLButtonElement;
     this.speedBtn = this.q('[data-ref="speed"]') as HTMLButtonElement;
     this.pauseBtn = this.q('[data-ref="pause"]') as HTMLButtonElement;
+    this.atmosphereBtn = this.q('[data-ref="atmosphere"]') as HTMLButtonElement;
+    this.qualityBtn = this.q('[data-ref="quality"]') as HTMLButtonElement;
     this.muteBtn = this.q('[data-ref="mute"]') as HTMLButtonElement;
     this.buildButtons = {
       archer: this.q('[data-ref="build-archer"]') as HTMLButtonElement,
@@ -372,6 +445,12 @@ export class HudController {
     );
     this.speedBtn.addEventListener('click', () => this.engine?.toggleSpeed());
     this.pauseBtn.addEventListener('click', () => this.engine?.togglePause());
+    this.atmosphereBtn.addEventListener('click', () =>
+      this.engine?.cycleAtmosphereMode()
+    );
+    this.qualityBtn.addEventListener('click', () =>
+      this.engine?.toggleQuality()
+    );
     this.muteBtn.addEventListener('click', () => this.engine?.toggleMute());
 
     for (const type of TOWER_ORDER) {

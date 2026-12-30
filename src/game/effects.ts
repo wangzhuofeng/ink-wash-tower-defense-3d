@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { INK_PALETTE } from './inkMaterials';
+import { GraphicsQuality } from './types';
 
 interface InkParticle {
   mesh: THREE.Mesh;
@@ -48,6 +49,7 @@ export class InkEffectsManager {
   private readonly ambientMotes: THREE.Points;
   private readonly ambientPositions: Float32Array;
   private readonly ambientCount = 90;
+  private quality: GraphicsQuality = 'high';
 
   private readonly puffGeo = new THREE.DodecahedronGeometry(0.18, 0);
   private readonly ringGeo = new THREE.RingGeometry(0.75, 1.0, 28);
@@ -76,6 +78,14 @@ export class InkEffectsManager {
     });
     this.ambientMotes = new THREE.Points(ptsGeo, ptsMat);
     this.group.add(this.ambientMotes);
+  }
+
+  public setAtmosphereMotes(color: THREE.Color, quality: GraphicsQuality): void {
+    this.quality = quality;
+    const mat = this.ambientMotes.material as THREE.PointsMaterial;
+    mat.color.copy(color);
+    const activeCount = quality === 'smooth' ? 40 : this.ambientCount;
+    this.ambientMotes.geometry.setDrawRange(0, activeCount);
   }
 
   spawnMuzzleFlash(
@@ -518,9 +528,10 @@ export class InkEffectsManager {
     }
 
     // Drift ambient ink motes gently in the mountain breeze
+    const activeMotes = this.quality === 'smooth' ? 40 : this.ambientCount;
     const posAttr = this.ambientMotes.geometry.attributes
       .position as THREE.BufferAttribute;
-    for (let i = 0; i < this.ambientCount; i++) {
+    for (let i = 0; i < activeMotes; i++) {
       let x = this.ambientPositions[i * 3] + dt * 0.45;
       let y =
         this.ambientPositions[i * 3 + 1] +

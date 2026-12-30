@@ -18,6 +18,9 @@ const engine = new GameEngine(canvas, {
   onNotice: (text, tone) => {
     hud.showNotice(text, tone);
   },
+  onScrollBanner: (event) => {
+    hud.showScrollBanner(event);
+  },
 });
 
 hud.bindEngine(engine);
