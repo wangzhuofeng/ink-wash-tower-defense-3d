@@ -1306,6 +1306,143 @@ body,
   color: var(--ink-mid);
 }
 
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-stage-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-mid);
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(38, 42, 46, 0.08);
+  letter-spacing: 0.8px;
+}
+
+.hud-diff-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(38, 42, 46, 0.24);
+  background: rgba(255, 252, 244, 0.72);
+  color: var(--ink-mid);
+  letter-spacing: 0.5px;
+  user-select: none;
+  cursor: default;
+}
+
+.hud-diff-badge[data-diff='easy'] {
+  border-color: rgba(70, 120, 107, 0.45);
+  background: rgba(70, 120, 107, 0.12);
+  color: #2f5c50;
+}
+
+.hud-diff-badge[data-diff='hard'] {
+  border-color: rgba(184, 58, 40, 0.48);
+  background: rgba(184, 58, 40, 0.1);
+  color: var(--cinnabar);
+}
+
+.hud-ctrl-sep {
+  width: 1px;
+  height: 20px;
+  background: rgba(38, 42, 46, 0.2);
+  margin: 0 2px;
+}
+
+.exit-stage-btn {
+  border-color: rgba(184, 58, 40, 0.4);
+  color: var(--cinnabar);
+  font-weight: 700;
+}
+
+.exit-stage-btn:hover:not(:disabled) {
+  background: rgba(184, 58, 40, 0.1);
+  border-color: var(--cinnabar);
+}
+
+.exit-stage-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- Exit Confirmation Modal ---- */
+
+.confirm-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(24, 27, 30, 0.42);
+  backdrop-filter: blur(3px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.22s ease, visibility 0.22s ease;
+  z-index: 32;
+}
+
+.confirm-modal-backdrop .confirm-modal {
+  pointer-events: none;
+}
+
+.confirm-modal-backdrop.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.confirm-modal-backdrop.visible .confirm-modal {
+  pointer-events: auto;
+}
+
+.confirm-modal {
+  width: min(90vw, 370px);
+  padding: 24px 24px 20px;
+  text-align: center;
+}
+
+.confirm-seal {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto 10px;
+  border-radius: 6px;
+  background: var(--ink-deep);
+  color: #f8f2e4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 240, 224, 0.4);
+}
+
+.confirm-modal h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+  letter-spacing: 2px;
+}
+
+.confirm-modal p {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-mid);
+}
+
+.confirm-actions,
+.end-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
 /* ---- End Modal ---- */
 
 .end-modal-backdrop {

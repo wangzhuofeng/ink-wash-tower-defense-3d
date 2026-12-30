@@ -27,7 +27,9 @@ export class HudController {
   private engine: GameEngine | null = null;
   private showCodex = false;
   private showStageSelect = true;
-  private hasEnteredGame = false;
+  private showExitConfirm = false;
+  private wasPausedBeforeExitConfirm = false;
+  private lastPausedState = false;
   private noticeTimer: number | null = null;
   private scrollTimer: number | null = null;
 
@@ -48,11 +50,12 @@ export class HudController {
   private autoWaveBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private pauseBtn!: HTMLButtonElement;
-  private mapBtn!: HTMLButtonElement;
-  private difficultyBtn!: HTMLButtonElement;
+  private stageBadgeEl!: HTMLElement;
+  private difficultyBadgeEl!: HTMLElement;
+  private exitBtn!: HTMLButtonElement;
   private stageSelectBackdropEl!: HTMLElement;
   private stageDiffHintEl!: HTMLElement;
-  private stageCloseBtn!: HTMLButtonElement;
+  private exitConfirmBackdropEl!: HTMLElement;
   private atmosphereBtn!: HTMLButtonElement;
   private qualityBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
@@ -165,13 +168,13 @@ export class HudController {
 
     this.pauseBtn.textContent = state.paused ? '继续' : '暂停';
     this.pauseBtn.classList.toggle('active', state.paused);
+    this.lastPausedState = state.paused;
 
     const mapDef = MAP_DEFINITIONS[state.mapId];
-    this.mapBtn.textContent = `选关·${mapDef.name.slice(0, 2)}`;
-    this.mapBtn.classList.toggle('active', this.showStageSelect);
-    this.difficultyBtn.textContent = `难度·${diffCfg.name}`;
-    this.difficultyBtn.dataset.diff = state.difficulty;
-    this.difficultyBtn.title = `当前难度：${diffCfg.name}（${diffCfg.tierLabel}）· ${diffCfg.summary}\n点击循环切换：惬意 / 问道 / 修罗`;
+    this.stageBadgeEl.textContent = mapDef.name;
+    this.difficultyBadgeEl.textContent = `${diffCfg.name}·${diffCfg.tierLabel}`;
+    this.difficultyBadgeEl.dataset.diff = state.difficulty;
+    this.difficultyBadgeEl.title = `当前难度：${diffCfg.name}（${diffCfg.tierLabel}）· ${diffCfg.summary}\n如需切换难度或关卡，请点击右上角最右侧「退出」返回选关首页`;
     this.stageDiffHintEl.textContent = `${diffCfg.summary}`;
     this.stageSelectBackdropEl
       .querySelectorAll<HTMLElement>('[data-select-difficulty]')
@@ -180,18 +183,6 @@ export class HudController {
           'active',
           el.dataset.selectDifficulty === state.difficulty
         );
-      });
-    this.stageCloseBtn.style.display = this.hasEnteredGame ? 'inline-flex' : 'none';
-    this.stageSelectBackdropEl
-      .querySelectorAll<HTMLElement>('[data-select-map]')
-      .forEach((el) => {
-        const isCurrent = el.dataset.selectMap === state.mapId;
-        el.classList.toggle('current', this.hasEnteredGame && isCurrent);
-        const cta = el.querySelector('.stage-cta');
-        if (cta) {
-          cta.textContent =
-            this.hasEnteredGame && isCurrent ? '继续守关' : '择此出征';
-        }
       });
 
     const atmoPreset = ATMOSPHERE_PRESETS[state.activeAtmosphere];
@@ -421,7 +412,11 @@ export class HudController {
         <div class="hud-brand ink-panel">
           <div class="brand-seal">墨</div>
           <div class="brand-text">
-            <h1>墨守山河</h1>
+            <div class="brand-title-row">
+              <h1>墨守山河</h1>
+              <span class="hud-stage-tag" data-ref="stageBadge">溪桥古道</span>
+              <span class="hud-diff-badge" data-ref="difficultyBadge" data-diff="normal">问道·普通</span>
+            </div>
             <span class="wave-desc" data-ref="waveDesc">待发</span>
           </div>
           <div class="hud-divider"></div>
@@ -444,8 +439,6 @@ export class HudController {
 
         <div class="hud-controls ink-panel">
           <button class="ink-btn seal-btn" data-ref="startWave">击鼓开阵</button>
-          <button class="ink-btn map-trigger-btn" data-ref="mapBtn" data-action="openStageSelect" title="打开山河舆图切换关卡">选关·溪桥</button>
-          <button class="ink-btn diff-hud-btn" data-ref="difficultyBtn" data-diff="normal" title="点击切换难度">难度·问道</button>
           <button class="ink-btn" data-ref="autoWave" title="清剿一波后自动倒计时进入下一波">连波关</button>
           <button class="ink-btn" data-ref="speed" title="循环切换 1× / 1.25× / 1.5× / 2×">1× 速</button>
           <button class="ink-btn" data-ref="pause">暂停</button>
@@ -467,6 +460,8 @@ export class HudController {
             <span class="volume-pct" data-ref="volumePct">85%</span>
           </div>
           <button class="ink-btn" data-action="toggleCodex">图鉴</button>
+          <span class="hud-ctrl-sep" aria-hidden="true"></span>
+          <button class="ink-btn exit-stage-btn" data-ref="exitBtn" data-action="requestExit" title="退出当前关卡并返回选关首页">退出</button>
         </div>
       </header>
 
@@ -489,7 +484,6 @@ export class HudController {
                 </div>
                 <div class="difficulty-hint" data-ref="stageDiffHint">初始 200 银 · 标准赏银</div>
               </div>
-              <button class="icon-close stage-close" data-ref="stageClose" data-action="closeStageSelect" title="返回战场">✕</button>
             </div>
           </div>
           <div class="stage-scroll-row">
@@ -537,12 +531,27 @@ export class HudController {
         </div>
       </footer>
 
+      <div class="confirm-modal-backdrop" data-ref="exitConfirmBackdrop">
+        <div class="confirm-modal ink-panel">
+          <div class="confirm-seal">退</div>
+          <h2>退出当前关卡？</h2>
+          <p>退出后将结束本局进度，返回选关首页重新选择难度与名胜关卡。</p>
+          <div class="confirm-actions">
+            <button class="ink-btn" data-action="cancelExit">继续守关</button>
+            <button class="ink-btn seal-btn" data-action="confirmExit">确认退出</button>
+          </div>
+        </div>
+      </div>
+
       <div class="end-modal-backdrop" data-ref="modal">
         <div class="end-modal ink-panel">
           <div class="end-seal">印</div>
           <h2 data-ref="modalTitle">关隘失守</h2>
           <p data-ref="modalBody"></p>
-          <button class="ink-btn seal-btn lg" data-action="restart">再守山河</button>
+          <div class="end-actions">
+            <button class="ink-btn" data-action="exitToFrontPage">返回选关</button>
+            <button class="ink-btn seal-btn lg" data-action="restart">再守此关</button>
+          </div>
         </div>
       </div>
     `;
@@ -564,11 +573,12 @@ export class HudController {
     this.autoWaveBtn = this.q('[data-ref="autoWave"]') as HTMLButtonElement;
     this.speedBtn = this.q('[data-ref="speed"]') as HTMLButtonElement;
     this.pauseBtn = this.q('[data-ref="pause"]') as HTMLButtonElement;
-    this.mapBtn = this.q('[data-ref="mapBtn"]') as HTMLButtonElement;
-    this.difficultyBtn = this.q('[data-ref="difficultyBtn"]') as HTMLButtonElement;
+    this.stageBadgeEl = this.q('[data-ref="stageBadge"]');
+    this.difficultyBadgeEl = this.q('[data-ref="difficultyBadge"]');
+    this.exitBtn = this.q('[data-ref="exitBtn"]') as HTMLButtonElement;
     this.stageSelectBackdropEl = this.q('[data-ref="stageSelectBackdrop"]');
     this.stageDiffHintEl = this.q('[data-ref="stageDiffHint"]');
-    this.stageCloseBtn = this.q('[data-ref="stageClose"]') as HTMLButtonElement;
+    this.exitConfirmBackdropEl = this.q('[data-ref="exitConfirmBackdrop"]');
     this.atmosphereBtn = this.q('[data-ref="atmosphere"]') as HTMLButtonElement;
     this.qualityBtn = this.q('[data-ref="quality"]') as HTMLButtonElement;
     this.muteBtn = this.q('[data-ref="mute"]') as HTMLButtonElement;
@@ -599,9 +609,6 @@ export class HudController {
     );
     this.speedBtn.addEventListener('click', () => this.engine?.toggleSpeed());
     this.pauseBtn.addEventListener('click', () => this.engine?.togglePause());
-    this.difficultyBtn.addEventListener('click', () =>
-      this.engine?.cycleDifficulty()
-    );
     this.atmosphereBtn.addEventListener('click', () =>
       this.engine?.cycleAtmosphereMode()
     );
@@ -624,9 +631,8 @@ export class HudController {
     );
 
     this.root.addEventListener('click', (e) => {
-      // Allow clicking outside modal to close if already entered a stage
-      if (e.target === this.stageSelectBackdropEl && this.hasEnteredGame) {
-        this.setStageSelectVisible(false);
+      if (e.target === this.exitConfirmBackdropEl && this.showExitConfirm) {
+        this.closeExitConfirm(true);
         return;
       }
 
@@ -645,16 +651,8 @@ export class HudController {
       ) as HTMLElement | null;
       if (mapTarget && mapTarget.dataset.selectMap) {
         const chosen = mapTarget.dataset.selectMap as MapId;
-        const firstEntry = !this.hasEnteredGame;
-        this.hasEnteredGame = true;
         this.setStageSelectVisible(false);
         this.engine?.selectMap(chosen);
-        if (firstEntry && chosen === 'valley') {
-          this.showNotice(
-            '请点击地面「阵」位建塔，随后点击「击鼓开阵」迎战妖潮',
-            'info'
-          );
-        }
         return;
       }
 
@@ -665,19 +663,15 @@ export class HudController {
       const action = target.dataset.action;
       if (action === 'resetCam') {
         this.engine?.resetCamera();
-      } else if (action === 'openStageSelect') {
-        this.showCodex = false;
-        this.codexEl.classList.remove('visible');
-        this.setStageSelectVisible(!this.showStageSelect);
-      } else if (action === 'closeStageSelect') {
-        if (this.hasEnteredGame) {
-          this.setStageSelectVisible(false);
-        }
+      } else if (action === 'requestExit') {
+        this.requestExitToFrontPage();
+      } else if (action === 'cancelExit') {
+        this.closeExitConfirm(true);
+      } else if (action === 'confirmExit' || action === 'exitToFrontPage') {
+        this.closeExitConfirm(false);
+        this.returnToFrontPage();
       } else if (action === 'toggleCodex') {
         this.showCodex = !this.showCodex;
-        if (this.showCodex) {
-          this.setStageSelectVisible(false);
-        }
         this.codexEl.classList.toggle('visible', this.showCodex);
       } else if (action === 'upgrade') {
         this.engine?.upgradeSelectedTower();
@@ -696,7 +690,36 @@ export class HudController {
   private setStageSelectVisible(visible: boolean): void {
     this.showStageSelect = visible;
     this.stageSelectBackdropEl.classList.toggle('visible', visible);
-    this.mapBtn.classList.toggle('active', visible);
+    this.exitBtn.disabled = visible;
+  }
+
+  private requestExitToFrontPage(): void {
+    if (this.showStageSelect) return;
+    if (!this.engine?.hasActiveProgress()) {
+      this.returnToFrontPage();
+      return;
+    }
+    this.wasPausedBeforeExitConfirm = this.lastPausedState;
+    this.engine.setPaused(true);
+    this.showExitConfirm = true;
+    this.exitConfirmBackdropEl.classList.add('visible');
+  }
+
+  private closeExitConfirm(restorePause: boolean): void {
+    if (!this.showExitConfirm) return;
+    this.showExitConfirm = false;
+    this.exitConfirmBackdropEl.classList.remove('visible');
+    if (restorePause) {
+      this.engine?.setPaused(this.wasPausedBeforeExitConfirm);
+    }
+  }
+
+  private returnToFrontPage(): void {
+    this.showCodex = false;
+    this.codexEl.classList.remove('visible');
+    this.modalEl.classList.remove('visible');
+    this.engine?.exitToFrontPage();
+    this.setStageSelectVisible(true);
   }
 
   private q(selector: string): HTMLElement {

@@ -33,7 +33,6 @@ import {
   AtmosphereId,
   AtmosphereMode,
   DIFFICULTY_CONFIGS,
-  DIFFICULTY_ORDER,
   DifficultyId,
   ENEMY_CONFIGS,
   EnemyType,
@@ -603,6 +602,60 @@ export class GameEngine {
     this.emitState();
   }
 
+  public setPaused(paused: boolean): void {
+    if (this.status === 'defeat') return;
+    if (this.paused === paused) return;
+    this.paused = paused;
+    this.emitState();
+  }
+
+  public hasActiveProgress(): boolean {
+    return (
+      this.status === 'playing' ||
+      this.towers.length > 0 ||
+      this.waveNumber > 1
+    );
+  }
+
+  /**
+   * Cleanly tears down the active battle so the player returns to the FrontPage
+   * Stage Select screen with zero background wave activity.
+   */
+  public exitToFrontPage(): void {
+    this.enemies.forEach((e) => this.scene.remove(e.visual.root));
+    this.enemies.length = 0;
+    this.projectiles.forEach((p) => this.scene.remove(p.mesh));
+    this.projectiles.length = 0;
+    this.towers.forEach((t) => {
+      this.scene.remove(t.visual.root);
+      t.pad.tower = null;
+    });
+    this.towers.length = 0;
+    this.spawnQueue.length = 0;
+    this.effects.clearDynamic();
+
+    this.gold = DIFFICULTY_CONFIGS[this.difficulty].initialGold;
+    this.lives = INITIAL_LIVES;
+    this.waveNumber = 1;
+    this.wavesCleared = 0;
+    this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
+    this.waveActive = false;
+    this.waveElapsed = 0;
+    this.autoWaveTimer = null;
+    this.nextLaneCursor = 0;
+    this.gameSpeed = 1;
+    this.paused = false;
+    this.status = 'ready';
+    this.kills = 0;
+    this.selectedTower = null;
+    this.selectedBuildType = 'archer';
+    this.hoveredPad = null;
+    this.syncActiveAtmosphere(false);
+    this.updateSelectionVisuals();
+    this.resetCamera();
+    this.emitState();
+  }
+
   public toggleSpeed(): void {
     const idx = GAME_SPEED_STEPS.indexOf(this.gameSpeed);
     this.gameSpeed = GAME_SPEED_STEPS[(idx + 1) % GAME_SPEED_STEPS.length];
@@ -666,46 +719,35 @@ export class GameEngine {
     this.saveDifficulty(nextDiff);
     const cfg = DIFFICULTY_CONFIGS[nextDiff];
 
+    // Difficulty is selected on the FrontPage (clean ready state); safely sync starting gold & wave 1
     if (this.status === 'ready' && this.towers.length === 0) {
       this.gold = cfg.initialGold;
       this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
-      this.callbacks.onNotice(
-        `难度已设为「${cfg.name} · ${cfg.tierLabel}」（${cfg.summary}）`,
-        'info'
-      );
       this.emitState();
-      return;
     }
-
-    this.restartGame();
-    this.callbacks.onNotice(
-      `已切换至「${cfg.name} · ${cfg.tierLabel}」难度并重整军饷（${cfg.summary}）`,
-      'info'
-    );
-  }
-
-  public cycleDifficulty(): void {
-    const idx = DIFFICULTY_ORDER.indexOf(this.difficulty);
-    const nextDiff = DIFFICULTY_ORDER[(idx + 1) % DIFFICULTY_ORDER.length];
-    this.setDifficulty(nextDiff);
   }
 
   public selectMap(nextMapId: MapId): void {
-    if (nextMapId === this.mapId && this.status === 'ready') return;
+    const needRemount = nextMapId !== this.mapId;
     this.mapId = nextMapId;
     this.atmosphereMode = 'auto';
 
-    // Tear down active combat entities before swapping terrain
+    // Tear down any lingering combat entities before starting the chosen stage
     this.enemies.forEach((e) => this.scene.remove(e.visual.root));
     this.enemies.length = 0;
     this.projectiles.forEach((p) => this.scene.remove(p.mesh));
     this.projectiles.length = 0;
-    this.towers.forEach((t) => this.scene.remove(t.visual.root));
+    this.towers.forEach((t) => {
+      this.scene.remove(t.visual.root);
+      t.pad.tower = null;
+    });
     this.towers.length = 0;
     this.spawnQueue.length = 0;
     this.effects.clearDynamic();
 
-    this.mountMapGeometry(nextMapId);
+    if (needRemount) {
+      this.mountMapGeometry(nextMapId);
+    }
 
     this.gold = DIFFICULTY_CONFIGS[this.difficulty].initialGold;
     this.lives = INITIAL_LIVES;
@@ -715,6 +757,7 @@ export class GameEngine {
     this.waveActive = false;
     this.waveElapsed = 0;
     this.autoWaveTimer = null;
+    this.nextLaneCursor = 0;
     this.paused = false;
     this.status = 'ready';
     this.kills = 0;
@@ -727,14 +770,18 @@ export class GameEngine {
     this.resetCamera();
 
     const mapDef = MAP_DEFINITIONS[nextMapId];
+    const diffCfg = DIFFICULTY_CONFIGS[this.difficulty];
     this.audio.playWaveStart();
     this.callbacks.onScrollBanner?.({
       seal: mapDef.sealText,
-      title: `新关启阵 · ${mapDef.name}`,
-      subtitle: mapDef.story,
+      title: `启阵 · ${mapDef.name}`,
+      subtitle: `${diffCfg.name}难度（${diffCfg.summary}）· ${mapDef.story}`,
       tone: 'atmosphere',
     });
-    this.callbacks.onNotice(`已切换至「${mapDef.name}」，请布防迎敌`, 'info');
+    this.callbacks.onNotice(
+      `已进入「${mapDef.name}」（${diffCfg.name} · ${diffCfg.tierLabel}），请择位建塔布防`,
+      'info'
+    );
     this.emitState();
   }
 
