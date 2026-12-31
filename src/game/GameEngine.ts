@@ -92,6 +92,13 @@ interface TowerEntity {
   hitMesh: THREE.Mesh;
 }
 
+interface BurnEffectEntry {
+  tower: TowerEntity;
+  timer: number;
+  dps: number;
+  percentHp: number;
+}
+
 interface EnemyEntity {
   id: number;
   type: EnemyType;
@@ -123,11 +130,8 @@ interface EnemyEntity {
   bleedDripTimer: number;
   chillTimer: number;
   chillFactor: number;
-  burnTimer: number;
-  burnDps: number;
-  burnPercentHp: number;
+  burnEffects: Map<string, BurnEffectEntry>;
   burnEmberTimer: number;
-  burnSourceTower: TowerEntity | null;
   shockTimer: number;
   shockDuration: number;
   shockStrength: number;
@@ -2217,11 +2221,8 @@ export class GameEngine {
       bleedDripTimer: 0,
       chillTimer: 0,
       chillFactor: 0,
-      burnTimer: 0,
-      burnDps: 0,
-      burnPercentHp: 0,
+      burnEffects: new Map(),
       burnEmberTimer: 0,
-      burnSourceTower: null,
       shockTimer: 0,
       shockDuration: 0.6,
       shockStrength: 0,
@@ -2311,20 +2312,31 @@ export class GameEngine {
         }
       }
 
-      // Hellfire Burning DoT (flat DPS + % max HP DPS, stacks with Bleeding & Chill!)
-      if (e.burnTimer > 0) {
-        e.burnTimer = Math.max(0, e.burnTimer - dt);
-        const burnDmg = (e.burnDps + e.maxHp * e.burnPercentHp) * dt;
-        e.hp -= burnDmg;
-        this.recordDamage(burnDmg, e.burnSourceTower ?? e.lastDamagedBy);
-        e.visual.setHpRatio(e.hp / e.maxHp);
-        if (e.hp <= 0) {
-          this.killEnemy(e, e.burnSourceTower ?? e.lastDamagedBy);
-          this.scene.remove(e.visual.root);
-          this.enemies.splice(i, 1);
-          stateDirty = true;
-          continue;
+      // Hellfire Burning DoT: each Furnace maintains its own independent burn instance
+      // (same tower refreshes its own timer; multiple Furnaces stack concurrently!)
+      if (e.burnEffects.size > 0) {
+        let diedFromBurn = false;
+        for (const [towerId, b] of e.burnEffects) {
+          b.timer -= dt;
+          const burnDmg = (b.dps + e.maxHp * b.percentHp) * dt;
+          e.hp -= burnDmg;
+          this.recordDamage(burnDmg, b.tower);
+          if (b.timer <= 0) {
+            e.burnEffects.delete(towerId);
+          }
+          if (e.hp <= 0) {
+            e.visual.setHpRatio(0);
+            this.killEnemy(e, b.tower);
+            this.scene.remove(e.visual.root);
+            this.enemies.splice(i, 1);
+            stateDirty = true;
+            diedFromBurn = true;
+            break;
+          }
         }
+        if (diedFromBurn) continue;
+
+        e.visual.setHpRatio(e.hp / e.maxHp);
         if (!e.bleeding && e.hp / e.maxHp <= BLEED_HP_THRESHOLD) {
           e.bleeding = true;
           e.bleedDripTimer = 0.08;
@@ -2333,14 +2345,18 @@ export class GameEngine {
 
         e.burnEmberTimer -= dt;
         if (e.burnEmberTimer <= 0) {
-          e.burnEmberTimer = 0.2 + Math.random() * 0.12;
+          e.burnEmberTimer = Math.max(
+            0.1,
+            (0.2 + Math.random() * 0.12) / Math.min(2.5, e.burnEffects.size)
+          );
           const emberPos = e.visual.root.position.clone();
           emberPos.y += e.type === 'golem' ? 1.35 : e.type === 'soldier' ? 1.0 : 0.6;
-          this.effects.spawnBurnEmber(emberPos, e.type === 'golem');
+          this.effects.spawnBurnEmber(
+            emberPos,
+            e.type === 'golem' || e.burnEffects.size > 1
+          );
         }
-        if (e.burnTimer <= 0) {
-          e.burnDps = 0;
-          e.burnPercentHp = 0;
+        if (e.burnEffects.size === 0) {
           e.visual.setBurning(false);
         }
       }
@@ -2649,11 +2665,14 @@ export class GameEngine {
         const dz = e.visual.root.position.z - tz;
         if (dx * dx + dz * dz > rangeSq) continue;
 
-        const hasIncoming = this.projectiles.some(
-          (p) =>
-            p.kind === (isBurnMode ? 'fire' : 'frost') && p.targetEnemy === e
+        const hasIncoming = this.projectiles.some((p) =>
+          isBurnMode
+            ? p.kind === 'fire' && p.sourceTower === tower && p.targetEnemy === e
+            : p.kind === 'frost' && p.targetEnemy === e
         );
-        const timer = isBurnMode ? e.burnTimer : e.chillTimer;
+        const timer = isBurnMode
+          ? (e.burnEffects.get(tower.id)?.timer ?? 0)
+          : e.chillTimer;
         const isEffectivelyTagged = timer > 0 || hasIncoming;
 
         if (!isEffectivelyTagged) {
@@ -3054,10 +3073,19 @@ export class GameEngine {
         const dx = e.visual.root.position.x - p.targetPos.x;
         const dz = e.visual.root.position.z - p.targetPos.z;
         if (dx * dx + dz * dz <= rSq) {
-          e.burnTimer = Math.max(e.burnTimer, p.burnDuration);
-          e.burnDps = Math.max(e.burnDps, p.burnDps);
-          e.burnPercentHp = Math.max(e.burnPercentHp, p.burnPercentHp);
-          e.burnSourceTower = p.sourceTower;
+          const existing = e.burnEffects.get(p.sourceTower.id);
+          if (existing) {
+            existing.timer = Math.max(existing.timer, p.burnDuration);
+            existing.dps = Math.max(existing.dps, p.burnDps);
+            existing.percentHp = Math.max(existing.percentHp, p.burnPercentHp);
+          } else {
+            e.burnEffects.set(p.sourceTower.id, {
+              tower: p.sourceTower,
+              timer: p.burnDuration,
+              dps: p.burnDps,
+              percentHp: p.burnPercentHp,
+            });
+          }
           e.burnEmberTimer = 0.06;
           e.visual.setBurning(true);
           const dmg =

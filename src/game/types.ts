@@ -295,7 +295,7 @@ export const TOWER_CONFIGS: Record<TowerType, TowerConfig> = {
     subtitle: '饕餮鼎 · 灼烧百分比',
     sealText: '火',
     cost: 100,
-    description: '青铜饕餮三足古鼎，默认优先锁定未灼烧目标，喷吐朱砂墨焰范围灼烧（含最大气血百分比伤害，命中刷新持续时长），专克高波次玄铁巨妖。',
+    description: '青铜饕餮三足古鼎，默认优先锁定本塔未灼烧目标，喷吐朱砂墨焰范围灼烧（含最大气血百分比伤害；同塔命中刷新时长，多座焚炉的灼烧可独立叠加），专克高波次玄铁巨妖。',
     levels: [
       { damage: 22, range: 8.2, fireRate: 0.72, splashRadius: 2.3, upgradeCost: 110, projectileCount: 1, projectileScale: 1.0, burnDps: 14, burnPercentHp: 0.018, burnDuration: 3.5 },
       { damage: 30, range: 8.9, fireRate: 0.82, splashRadius: 2.65, upgradeCost: 175, projectileCount: 1, projectileScale: 1.2, burnDps: 22, burnPercentHp: 0.024, burnDuration: 4.0 },

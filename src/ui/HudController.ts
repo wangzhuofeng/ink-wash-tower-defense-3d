@@ -605,7 +605,7 @@ export class HudController {
         const burnDur = (tower.stats.burnDuration ?? 3.5).toFixed(1);
         thirdStatHtml = `<div><span>业火灼烧</span><strong>${Math.round((tower.stats.burnDps ?? 14) * (1 + tower.auraBuff.damageBonus))}+${pctHp}%/s</strong></div>`;
         extraStatsHtml = `
-          <div><span>灼烧时长</span><strong>${burnDur}秒（刷新）</strong></div>
+          <div><span>灼烧时长</span><strong>${burnDur}秒·异塔可叠</strong></div>
           <div><span>溅射半径</span><strong>${tower.stats.splashRadius.toFixed(1)}</strong></div>
         `;
       } else {
