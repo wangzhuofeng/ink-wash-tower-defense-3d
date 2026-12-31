@@ -471,6 +471,63 @@ export class InkEffectsManager {
     this.rings.push({ mesh: ring, life: 0, maxLife: 0.5, maxRadius: 2.3 });
   }
 
+  /**
+   * Stratagem 1: 天降墨雨 (Ink Rain Barrage AoE burst + icy teal shockwave)
+   */
+  spawnInkRainStrike(pos: THREE.Vector3, radius: number): void {
+    for (let k = 0; k < 14; k++) {
+      const ang = (k / 14) * Math.PI * 2;
+      const r = Math.random() * radius * 0.82;
+      const dropPos = new THREE.Vector3(
+        pos.x + Math.cos(ang) * r,
+        pos.y + 2.4 + Math.random() * 4.5,
+        pos.z + Math.sin(ang) * r
+      );
+      this.spawnBurst(dropPos, 3, k % 2 === 0 ? 0x62d8cf : INK_PALETTE.inkDeep, 3.8, 0.58, 0.85);
+    }
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x52c7be,
+      transparent: true,
+      opacity: 0.86,
+      side: THREE.DoubleSide,
+    });
+    const ring = new THREE.Mesh(this.ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(pos.x, pos.y + 0.22, pos.z);
+    this.group.add(ring);
+    this.rings.push({ mesh: ring, life: 0, maxLife: 0.65, maxRadius: radius });
+
+    const innerRingMat = new THREE.MeshBasicMaterial({
+      color: INK_PALETTE.inkDeep,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const innerRing = new THREE.Mesh(this.ringGeo, innerRingMat);
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.set(pos.x, pos.y + 0.18, pos.z);
+    this.group.add(innerRing);
+    this.rings.push({ mesh: innerRing, life: 0, maxLife: 0.72, maxRadius: radius * 0.75 });
+  }
+
+  /**
+   * Boss Roar / War Drums / Fortify shockwave ring at any 3D position
+   */
+  spawnPulseRing(pos: THREE.Vector3, radius: number, color: number): void {
+    this.spawnBurst(pos, 10, color, 3.4, 0.5, 0.9);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+    });
+    const ring = new THREE.Mesh(this.ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(pos.x, pos.y + 0.25, pos.z);
+    this.group.add(ring);
+    this.rings.push({ mesh: ring, life: 0, maxLife: 0.58, maxRadius: radius });
+  }
+
   private spawnBurst(
     origin: THREE.Vector3,
     count: number,

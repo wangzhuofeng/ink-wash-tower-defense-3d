@@ -13,7 +13,65 @@ export type TargetMode =
   | 'closest'
   | 'smart_frost';
 
-export type EnemyType = 'fox' | 'soldier' | 'golem';
+export type EnemyType =
+  | 'fox'
+  | 'soldier'
+  | 'golem'
+  | 'kite'
+  | 'phantom'
+  | 'boss';
+
+export type StratagemId = 'ink_rain' | 'war_drums' | 'fortify';
+
+export interface StratagemConfig {
+  id: StratagemId;
+  name: string;
+  sealText: string;
+  hotkey: string;
+  cooldown: number; // seconds
+  cost: number; // silver cost (0 = free)
+  needsTarget: boolean;
+  description: string;
+}
+
+export const STRATAGEM_ORDER: readonly StratagemId[] = [
+  'ink_rain',
+  'war_drums',
+  'fortify',
+];
+
+export const STRATAGEM_CONFIGS: Record<StratagemId, StratagemConfig> = {
+  ink_rain: {
+    id: 'ink_rain',
+    name: '天降墨雨',
+    sealText: '雨',
+    hotkey: 'Z',
+    cooldown: 26,
+    cost: 0,
+    needsTarget: true,
+    description: '择地降下大范围水墨寒雨，造成范围伤害、强力减速并显形画皮魅影（可击中飞行妖）。',
+  },
+  war_drums: {
+    id: 'war_drums',
+    name: '急鼓催军',
+    sealText: '鼓',
+    hotkey: 'X',
+    cooldown: 32,
+    cost: 0,
+    needsTarget: false,
+    description: '擂响三通战鼓，8 秒内全图友方防御塔攻速大幅提升 +50%。',
+  },
+  fortify: {
+    id: 'fortify',
+    name: '固守城关',
+    sealText: '守',
+    hotkey: 'C',
+    cooldown: 38,
+    cost: 65,
+    needsTarget: false,
+    description: '消耗 65 银两紧急修缮城防 +3，并震退迟缓城门附近来犯妖魔。',
+  },
+};
 
 export type GameSpeed = 1 | 1.25 | 1.5 | 2;
 
@@ -83,6 +141,9 @@ export interface EnemyConfig {
   reward: number; // silver coins on defeat
   baseDamage: number; // damage to citadel gate if it leaks
   scale: number;
+  flying?: boolean;
+  stealth?: boolean;
+  isBoss?: boolean;
   description: string;
 }
 
@@ -276,6 +337,42 @@ export const ENEMY_CONFIGS: Record<EnemyType, EnemyConfig> = {
     scale: 1.0,
     description: '身披玄石重甲的巨角妖魔，步履沉重但极其耐打。',
   },
+  kite: {
+    type: 'kite',
+    name: '纸鸢羽妖',
+    title: '凌空纸妖',
+    maxHp: 115,
+    speed: 3.1,
+    reward: 16,
+    baseDamage: 2,
+    scale: 1.0,
+    flying: true,
+    description: '借风低空直扑城楼的墨羽纸鸢，无视曲折道路；霹雳炮台无法对空，宜以箭楼、雷坛、冰阁拦截。',
+  },
+  phantom: {
+    type: 'phantom',
+    name: '画皮魅影',
+    title: '隐墨幽魂',
+    maxHp: 130,
+    speed: 3.05,
+    reward: 18,
+    baseDamage: 2,
+    scale: 1.0,
+    stealth: true,
+    description: '行进间隐匿于淡墨虚影，普通古塔难以锁定；进入八卦符阵范围、贴近防御塔或受天降墨雨波及即显形。',
+  },
+  boss: {
+    type: 'boss',
+    name: '镇岳墨蛟王',
+    title: '山海巨妖 Boss',
+    maxHp: 1650,
+    speed: 1.18,
+    reward: 120,
+    baseDamage: 8,
+    scale: 1.0,
+    isBoss: true,
+    description: '每 10 波降临的山海巨妖！半血时召唤妖仆突袭，并周期性怒吼震晕邻近古塔，击杀赏丰厚银两并修缮城防 +2。',
+  },
 };
 
 export const PATH_WAYPOINTS: Vec3[] = [
@@ -373,6 +470,21 @@ export interface BattleRecap {
   leaderboard: LeaderboardEntry[];
 }
 
+export interface ActiveBossSnapshot {
+  name: string;
+  title: string;
+  hp: number;
+  maxHp: number;
+  phase2Triggered: boolean;
+}
+
+export interface StratagemRuntimeSnapshot {
+  id: StratagemId;
+  cooldownRemaining: number;
+  maxCooldown: number;
+  activeRemaining: number;
+}
+
 export interface GameSnapshot {
   gold: number;
   lives: number;
@@ -390,6 +502,10 @@ export interface GameSnapshot {
   status: 'ready' | 'playing' | 'defeat';
   selectedBuildType: TowerType | null;
   selectedTower: TowerSnapshot | null;
+  activeStratagemTarget: StratagemId | null;
+  stratagems: StratagemRuntimeSnapshot[];
+  warDrumsRemaining: number;
+  activeBoss: ActiveBossSnapshot | null;
   muted: boolean;
   volume: number; // 0..1 SFX volume
   bgmMuted: boolean;

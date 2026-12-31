@@ -18,6 +18,7 @@ export interface EnemyVisual {
   setChilled: (chilled: boolean) => void;
   setShocked: (intensity: number) => void;
   setBurning: (burning: boolean) => void;
+  setStealth: (stealthed: boolean) => void;
 }
 
 interface BleedDropState {
@@ -49,6 +50,18 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
     barHeight = 2.35;
     barWidth = 1.12;
     animateFn = buildInkSoldier(bodyGroup, hitFlashMaterials);
+  } else if (type === 'kite') {
+    barHeight = 2.25;
+    barWidth = 1.1;
+    animateFn = buildPaperKiteDemon(bodyGroup, hitFlashMaterials);
+  } else if (type === 'phantom') {
+    barHeight = 2.35;
+    barWidth = 1.05;
+    animateFn = buildPhantomDemon(bodyGroup, hitFlashMaterials);
+  } else if (type === 'boss') {
+    barHeight = 4.65;
+    barWidth = 2.45;
+    animateFn = buildMountainBossDemon(bodyGroup, hitFlashMaterials);
   } else {
     barHeight = 3.1;
     barWidth = 1.55;
@@ -203,6 +216,22 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
     burnGroup.visible = burning;
   };
 
+  const setStealth = (stealthed: boolean) => {
+    bodyGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.userData.isOutline) {
+          obj.visible = !stealthed;
+          return;
+        }
+        const m = obj.material;
+        if (!Array.isArray(m) && 'opacity' in m) {
+          (m as THREE.MeshToonMaterial).transparent = stealthed;
+          (m as THREE.MeshToonMaterial).opacity = stealthed ? 0.24 : 1.0;
+        }
+      }
+    });
+  };
+
   const wrappedAnimate = (time: number, walkCycle: number) => {
     bodyGroup.rotation.set(0, 0, 0);
     bodyGroup.position.x = 0;
@@ -261,6 +290,7 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
     setChilled,
     setShocked,
     setBurning,
+    setStealth,
   };
 }
 
@@ -840,5 +870,227 @@ function buildIronGolemDemon(
     core.rotation.y = time * 1.8;
     const pulse = 1 + Math.sin(time * 4.0) * 0.1;
     core.scale.setScalar(pulse);
+  };
+}
+
+/**
+ * 纸鸢羽妖 (Flying Chinese Swallow Kite Demon — glides directly overhead toward citadel)
+ */
+function buildPaperKiteDemon(
+  parent: THREE.Group,
+  flashMats: THREE.MeshToonMaterial[]
+): (time: number, walkCycle: number) => void {
+  const paperMat = createInkToonMaterial(0xeae2ce);
+  const inkWingMat = createInkToonMaterial(0x282d34);
+  const redMat = createInkToonMaterial(INK_PALETTE.cinnabar);
+  flashMats.push(paperMat, inkWingMat);
+
+  const spine = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.05, 1.5, 5),
+    inkWingMat
+  );
+  spine.rotation.x = Math.PI / 2;
+  spine.position.y = 0.6;
+  parent.add(spine);
+
+  const body = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), paperMat);
+  body.scale.set(1.15, 0.42, 1.65);
+  body.position.y = 0.62;
+  addInkOutline(body, 1.07);
+  parent.add(body);
+
+  const leftWing = new THREE.Group();
+  leftWing.position.set(-0.22, 0.62, 0.12);
+  const lwMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.06, 0.68), paperMat);
+  lwMesh.position.set(-0.56, 0, -0.05);
+  lwMesh.rotation.y = 0.24;
+  addInkOutline(lwMesh, 1.06);
+  leftWing.add(lwMesh);
+  const lwTip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.07, 0.56), inkWingMat);
+  lwTip.position.set(-1.02, 0.01, -0.15);
+  lwTip.rotation.y = 0.34;
+  leftWing.add(lwTip);
+  parent.add(leftWing);
+
+  const rightWing = new THREE.Group();
+  rightWing.position.set(0.22, 0.62, 0.12);
+  const rwMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.06, 0.68), paperMat);
+  rwMesh.position.set(0.56, 0, -0.05);
+  rwMesh.rotation.y = -0.24;
+  addInkOutline(rwMesh, 1.06);
+  rightWing.add(rwMesh);
+  const rwTip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.07, 0.56), inkWingMat);
+  rwTip.position.set(1.02, 0.01, -0.15);
+  rwTip.rotation.y = -0.34;
+  rightWing.add(rwTip);
+  parent.add(rightWing);
+
+  const tail1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 1.15), redMat);
+  tail1.position.set(-0.18, 0.55, -1.05);
+  parent.add(tail1);
+  const tail2 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 1.15), redMat);
+  tail2.position.set(0.18, 0.55, -1.05);
+  parent.add(tail2);
+
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff462b });
+  [-0.12, 0.12].forEach((ex) => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 6), eyeMat);
+    eye.position.set(ex, 0.72, 0.44);
+    parent.add(eye);
+  });
+
+  return (time: number, walkCycle: number) => {
+    const flap = Math.sin(walkCycle * 8.5 + time * 2.0);
+    parent.position.y = Math.sin(time * 4.2) * 0.18;
+    leftWing.rotation.z = flap * 0.42;
+    rightWing.rotation.z = -flap * 0.42;
+    tail1.rotation.x = Math.sin(time * 9.0) * 0.22;
+    tail2.rotation.x = Math.cos(time * 9.0) * 0.22;
+  };
+}
+
+/**
+ * 画皮魅影 (Stealth Ghost Demon — semi-transparent ink apparition with painted mask)
+ */
+function buildPhantomDemon(
+  parent: THREE.Group,
+  flashMats: THREE.MeshToonMaterial[]
+): (time: number, walkCycle: number) => void {
+  const cloakMat = createInkToonMaterial(0x2d323d);
+  const maskMat = createInkToonMaterial(0xf3ece0);
+  const tealMistMat = createInkToonMaterial(0x4c7c79);
+  flashMats.push(cloakMat, maskMat);
+
+  const robe = new THREE.Mesh(new THREE.ConeGeometry(0.54, 1.55, 8), cloakMat);
+  robe.position.y = 0.96;
+  robe.castShadow = true;
+  addInkOutline(robe, 1.05);
+  parent.add(robe);
+
+  const mask = new THREE.Mesh(new THREE.SphereGeometry(0.32, 9, 9), maskMat);
+  mask.scale.set(0.88, 1.12, 0.74);
+  mask.position.set(0, 1.78, 0.08);
+  addInkOutline(mask, 1.07);
+  parent.add(mask);
+
+  const seal = new THREE.Mesh(
+    new THREE.BoxGeometry(0.08, 0.16, 0.05),
+    new THREE.MeshBasicMaterial({ color: INK_PALETTE.cinnabarBright })
+  );
+  seal.position.set(0, 1.92, 0.31);
+  parent.add(seal);
+
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x72f2e4 });
+  [-0.1, 0.1].forEach((ex) => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 6), eyeMat);
+    eye.position.set(ex, 1.78, 0.3);
+    parent.add(eye);
+  });
+
+  const mistRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.48, 0.06, 6, 16),
+    tealMistMat
+  );
+  mistRing.rotation.x = Math.PI / 2;
+  mistRing.position.y = 0.32;
+  parent.add(mistRing);
+
+  return (time: number, walkCycle: number) => {
+    parent.position.y = 0.16 + Math.sin(time * 4.5 + walkCycle * 2) * 0.14;
+    parent.rotation.z = Math.sin(time * 3.2) * 0.08;
+    mistRing.rotation.z = time * 2.5;
+  };
+}
+
+/**
+ * 镇岳墨蛟王 (Colossal 10-Wave Shanhai Boss Demon — horned dragon-king titan with golden halo)
+ */
+function buildMountainBossDemon(
+  parent: THREE.Group,
+  flashMats: THREE.MeshToonMaterial[]
+): (time: number, walkCycle: number) => void {
+  const armorMat = createInkToonMaterial(0x1f2228);
+  const crimsonArmorMat = createInkToonMaterial(0x7c261d);
+  const goldMat = createInkToonMaterial(INK_PALETTE.ochreGold);
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xff5a28 });
+  flashMats.push(armorMat, crimsonArmorMat);
+
+  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.05, 0.62), armorMat);
+  leftLeg.position.set(-0.54, 0.52, 0);
+  leftLeg.castShadow = true;
+  addInkOutline(leftLeg, 1.06);
+  parent.add(leftLeg);
+
+  const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.05, 0.62), armorMat);
+  rightLeg.position.set(0.54, 0.52, 0);
+  rightLeg.castShadow = true;
+  addInkOutline(rightLeg, 1.06);
+  parent.add(rightLeg);
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.65, 1.15), armorMat);
+  torso.position.y = 1.82;
+  torso.castShadow = true;
+  addInkOutline(torso, 1.04);
+  parent.add(torso);
+
+  const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(1.28, 1.1, 0.25), crimsonArmorMat);
+  chestPlate.position.set(0, 1.86, 0.54);
+  addInkOutline(chestPlate, 1.05);
+  parent.add(chestPlate);
+
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.38, 0), coreMat);
+  core.position.set(0, 1.88, 0.72);
+  parent.add(core);
+
+  [-1.22, 1.22].forEach((px) => {
+    const p = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 0), crimsonArmorMat);
+    p.position.set(px, 2.48, 0);
+    p.castShadow = true;
+    addInkOutline(p, 1.06);
+    parent.add(p);
+  });
+
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.78, 0.84), armorMat);
+  head.position.set(0, 3.04, 0.14);
+  head.castShadow = true;
+  addInkOutline(head, 1.06);
+  parent.add(head);
+
+  const crown = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.55, 5), goldMat);
+  crown.position.set(0, 3.68, 0.14);
+  addInkOutline(crown, 1.07);
+  parent.add(crown);
+
+  [-1, 1].forEach((dir) => {
+    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.16, 1.05, 6), goldMat);
+    horn.position.set(dir * 0.65, 3.45, 0.1);
+    horn.rotation.z = -dir * 0.62;
+    horn.rotation.x = 0.18;
+    addInkOutline(horn, 1.08);
+    parent.add(horn);
+
+    const eye = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2, 0.1, 0.08),
+      new THREE.MeshBasicMaterial({ color: 0xffd050 })
+    );
+    eye.position.set(dir * 0.22, 3.08, 0.58);
+    parent.add(eye);
+  });
+
+  const haloWheel = new THREE.Mesh(
+    new THREE.TorusGeometry(1.48, 0.08, 7, 24),
+    goldMat
+  );
+  haloWheel.position.set(0, 2.55, -0.78);
+  parent.add(haloWheel);
+
+  return (time: number, walkCycle: number) => {
+    const march = walkCycle * 3.1;
+    parent.position.y = Math.abs(Math.sin(march)) * 0.11;
+    parent.rotation.z = Math.sin(march) * 0.04;
+    leftLeg.position.z = Math.sin(march) * 0.24;
+    rightLeg.position.z = -Math.sin(march) * 0.24;
+    haloWheel.rotation.z = time * 1.4;
+    core.rotation.y = time * 2.5;
   };
 }

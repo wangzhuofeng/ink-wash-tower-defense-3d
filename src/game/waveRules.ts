@@ -101,10 +101,13 @@ export function generateWaveDefinition(
   const theme = ORDINAL_THEMES[patternIdx];
 
   const themeTitle =
-    cycle === 0
-      ? theme.name
-      : theme.endlessNames[(cycle - 1) % theme.endlessNames.length];
-  const milestoneTag = metrics.isMilestone ? '（大阵）' : '';
+    w % 10 === 0
+      ? '山海巨妖临关'
+      : cycle === 0
+        ? theme.name
+        : theme.endlessNames[(cycle - 1) % theme.endlessNames.length];
+  const milestoneTag =
+    w % 10 === 0 ? '（妖王 Boss）' : metrics.isMilestone ? '（大阵）' : '';
   const name = `第${toChineseNumeral(w)}阵 · ${themeTitle}${milestoneTag}`;
 
   // Determine enemy type ratios based on wave number & tactical pattern
@@ -158,9 +161,31 @@ export function generateWaveDefinition(
   const soldierCount = Math.max(2, total - golemCount - foxCount);
 
   const baseInterval = (type: EnemyType): number => {
-    const raw = type === 'fox' ? 0.74 : type === 'soldier' ? 1.18 : 2.35;
+    const raw =
+      type === 'fox'
+        ? 0.74
+        : type === 'soldier'
+          ? 1.18
+          : type === 'kite'
+            ? 1.15
+            : type === 'phantom'
+              ? 1.25
+              : type === 'boss'
+                ? 2.0
+                : 2.35;
     return Number(Math.max(0.26, raw * metrics.intervalScale).toFixed(2));
   };
+
+  // Inject flying Paper Kites (Wave 4+) and stealthed Phantoms (Wave 6+) into waves
+  const kiteCount =
+    w >= 4 && (w % 2 === 0 || w % 5 === 0)
+      ? Math.min(14, Math.max(2, Math.round(total * 0.22)))
+      : 0;
+  const phantomCount =
+    w >= 6 && (w % 3 === 0 || w % 5 === 0)
+      ? Math.min(12, Math.max(2, Math.round(total * 0.18)))
+      : 0;
+  const hasBoss = w % 10 === 0;
 
   const groups: WaveGroup[] = [];
   const pushGroup = (type: EnemyType, count: number, delayBefore = 0) => {
@@ -177,29 +202,42 @@ export function generateWaveDefinition(
   if (patternIdx === 0) {
     pushGroup('soldier', Math.ceil(soldierCount * 0.6));
     pushGroup('fox', foxCount, 0.9);
+    pushGroup('kite', kiteCount, 0.6);
     pushGroup('golem', golemCount, 0.8);
+    pushGroup('phantom', phantomCount, 0.6);
     pushGroup('soldier', Math.floor(soldierCount * 0.4), 0.7);
   } else if (patternIdx === 1) {
     pushGroup('fox', Math.ceil(foxCount * 0.55));
+    pushGroup('kite', kiteCount, 0.5);
     pushGroup('soldier', soldierCount, 0.8);
+    pushGroup('phantom', phantomCount, 0.6);
     pushGroup('golem', golemCount, 0.7);
     pushGroup('fox', Math.floor(foxCount * 0.45), 0.6);
   } else if (patternIdx === 2) {
     pushGroup('golem', Math.ceil(golemCount * 0.5));
     pushGroup('soldier', soldierCount, 0.75);
+    pushGroup('phantom', phantomCount, 0.5);
+    pushGroup('kite', kiteCount, 0.5);
     pushGroup('golem', Math.floor(golemCount * 0.5), 0.9);
     pushGroup('fox', foxCount, 0.6);
   } else if (patternIdx === 3) {
     pushGroup('soldier', Math.ceil(soldierCount * 0.5));
+    pushGroup('kite', kiteCount, 0.45);
     pushGroup('fox', Math.ceil(foxCount * 0.5), 0.6);
+    pushGroup('phantom', phantomCount, 0.5);
     pushGroup('golem', golemCount, 0.7);
     pushGroup('fox', Math.floor(foxCount * 0.5), 0.5);
     pushGroup('soldier', Math.floor(soldierCount * 0.5), 0.5);
   } else {
-    // Milestone 5-part assault
+    // Milestone 5-part assault (+ Boss on every 10th wave!)
     pushGroup('fox', Math.ceil(foxCount * 0.5));
+    if (hasBoss) {
+      pushGroup('boss', 1, 0.8);
+    }
     pushGroup('golem', Math.ceil(golemCount * 0.45), 0.6);
+    pushGroup('kite', kiteCount, 0.5);
     pushGroup('soldier', soldierCount, 0.6);
+    pushGroup('phantom', phantomCount, 0.5);
     pushGroup('golem', Math.floor(golemCount * 0.55), 0.75);
     pushGroup('fox', Math.floor(foxCount * 0.5), 0.45);
   }
@@ -207,13 +245,27 @@ export function generateWaveDefinition(
   // Wave clear silver bonus grows moderately (+35% on milestone waves), scaled by difficulty economy
   const goldMult = DIFFICULTY_CONFIGS[difficulty].goldMultiplier;
   const baseBonus = Math.round(18 + w * 6 + Math.pow(w, 1.2) * 1.4);
-  const rawBonus = metrics.isMilestone ? Math.round(baseBonus * 1.35) : baseBonus;
+  const rawBonus = hasBoss
+    ? Math.round(baseBonus * 1.65)
+    : metrics.isMilestone
+      ? Math.round(baseBonus * 1.35)
+      : baseBonus;
   const bonusGold = Math.max(10, Math.round(rawBonus * goldMult));
+
+  const subtitle = hasBoss
+    ? '山海巨妖 Boss 亲临！半血召唤妖仆并震晕古塔，速调重兵与锦囊应对'
+    : kiteCount > 0 && phantomCount > 0
+      ? '纸鸢羽妖凌空突袭，画皮魅影潜行逼近！'
+      : kiteCount > 0
+        ? '纸鸢羽妖凌空直扑城楼，请布置箭楼/雷坛/冰阁防空'
+        : phantomCount > 0
+          ? '画皮魅影潜行匿踪，可用八卦符阵或天降墨雨显形'
+          : theme.subtitle;
 
   return {
     waveNumber: w,
     name,
-    subtitle: theme.subtitle,
+    subtitle,
     bonusGold,
     isMilestone: metrics.isMilestone,
     hpMultiplier: metrics.hpMultiplier,

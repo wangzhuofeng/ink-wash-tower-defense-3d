@@ -474,6 +474,32 @@ export class InkAudio {
     this.playChime([440, 587.33, 659.25, 880], 0.055, 0.11);
   }
 
+  playWarDrumsSkill(): void {
+    this.playDrum();
+    window.setTimeout(() => this.playDrum(), 140);
+    window.setTimeout(() => this.playDrum(), 280);
+    this.playChime([440, 587.33, 880], 0.08, 0.14);
+  }
+
+  playBossRoar(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(36, now + 0.55);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 320;
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    osc.connect(filter).connect(gain).connect(this.sfxOutput);
+    osc.start(now);
+    osc.stop(now + 0.62);
+  }
+
   private playDrum(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;

@@ -8,7 +8,10 @@ import {
   ENEMY_CONFIGS,
   GameSnapshot,
   MapId,
+  STRATAGEM_CONFIGS,
+  STRATAGEM_ORDER,
   ScrollBannerEvent,
+  StratagemId,
   TOWER_CONFIGS,
   TargetMode,
   TowerType,
@@ -82,6 +85,8 @@ export class HudController {
   private bgmValueEl!: HTMLElement;
   private buildDockEl!: HTMLElement;
   private dockToggleBtn!: HTMLButtonElement;
+  private bossBarEl!: HTMLElement;
+  private stratagemButtons!: Record<StratagemId, HTMLButtonElement>;
   private buildButtons!: Record<TowerType, HTMLButtonElement>;
   private cancelBuildBtn!: HTMLButtonElement;
   private inspectorEl!: HTMLElement;
@@ -284,6 +289,55 @@ export class HudController {
     }
     this.cancelBuildBtn.style.display =
       state.selectedBuildType !== null ? 'inline-flex' : 'none';
+
+    // Boss HP Banner (visible whenever a 10-wave Shanhai Boss is alive)
+    if (state.activeBoss) {
+      const b = state.activeBoss;
+      const pct = Math.max(0, Math.min(100, (b.hp / Math.max(1, b.maxHp)) * 100));
+      const phaseTag = b.phase2Triggered ? '狂暴召唤' : '镇关威压';
+      this.bossBarEl.innerHTML = `
+        <div class="boss-seal">王</div>
+        <div class="boss-meta">
+          <div class="boss-head">
+            <strong>${b.name}</strong>
+            <span class="boss-phase ${b.phase2Triggered ? 'enraged' : ''}">${phaseTag}</span>
+            <span class="boss-hp-text">${b.hp.toLocaleString()} / ${b.maxHp.toLocaleString()}</span>
+          </div>
+          <div class="boss-track">
+            <div class="boss-fill" style="width:${pct.toFixed(1)}%"></div>
+          </div>
+        </div>
+      `;
+      this.bossBarEl.classList.add('visible');
+    } else {
+      this.bossBarEl.classList.remove('visible');
+    }
+
+    // Active Stratagems dock state
+    for (const s of state.stratagems) {
+      const btn = this.stratagemButtons[s.id];
+      const cfg = STRATAGEM_CONFIGS[s.id];
+      const onCooldown = s.cooldownRemaining > 0.05;
+      const unaffordable = cfg.cost > 0 && state.gold < cfg.cost;
+      const armed = state.activeStratagemTarget === s.id;
+      const activeBuff = s.activeRemaining > 0.05;
+      btn.disabled = state.status === 'defeat' || onCooldown || unaffordable;
+      btn.classList.toggle('armed', armed);
+      btn.classList.toggle('buff-active', activeBuff);
+      btn.classList.toggle('on-cooldown', onCooldown);
+      const statusEl = btn.querySelector('.strat-status');
+      if (statusEl) {
+        statusEl.textContent = activeBuff
+          ? `生效 ${Math.ceil(s.activeRemaining)}s`
+          : onCooldown
+            ? `冷却 ${Math.ceil(s.cooldownRemaining)}s`
+            : armed
+              ? '点地施放'
+              : cfg.cost > 0
+                ? `${cfg.cost} 银`
+                : '就绪';
+      }
+    }
 
     // Selected tower inspector
     this.renderInspector(state);
@@ -554,6 +608,18 @@ export class HudController {
         </button>`;
     }).join('');
 
+    const stratagemsHtml = STRATAGEM_ORDER.map((id) => {
+      const cfg = STRATAGEM_CONFIGS[id];
+      return `
+        <button class="strat-btn ${id}" data-ref="strat-${id}" data-stratagem="${id}" title="${cfg.description}">
+          <span class="strat-seal">${cfg.sealText}</span>
+          <span class="strat-info">
+            <span class="strat-name">${cfg.name} <kbd>${cfg.hotkey}</kbd></span>
+            <span class="strat-status">${cfg.cost > 0 ? `${cfg.cost} 银` : '就绪'}</span>
+          </span>
+        </button>`;
+    }).join('');
+
     this.root.innerHTML = `
       <div class="ink-atmosphere-overlay" data-ref="atmoOverlay" data-atmo="dawn" data-quality="high">
         <div class="xuan-paper-grain"></div>
@@ -617,6 +683,7 @@ export class HudController {
       </header>
 
       <div class="notice-banner" data-ref="notice"></div>
+      <div class="boss-bar ink-panel" data-ref="bossBar"></div>
 
       <div class="stage-select-backdrop visible" data-ref="stageSelectBackdrop">
         <div class="stage-select-modal ink-panel">
@@ -683,13 +750,18 @@ export class HudController {
             <li><b>鼠标滚轮</b>：拉近细观建筑/妖怪，或拉远纵览山河</li>
             <li><b>右键拖拽 / WASD</b>：沿山谷自由平移视角</li>
             <li><b>点击防御塔 + F</b>：聚焦环视该防御塔</li>
-            <li><b>快捷键</b>：1 箭楼 · 2 冰阁 · 3 炮台 · 4 雷坛 · 5 符阵 · 6 焚炉 · 空格暂停 · R 重置</li>
+            <li><b>快捷键</b>：1-6 切塔 · Z/X/C 兵法锦囊 · 空格暂停 · R 重置</li>
             <li><b>触控手势</b>：单指拖拽旋转视角 · 双指捏合缩放与平移 · 轻点阵位筑塔</li>
           </ul>
         </div>
       </aside>
 
       <section class="tower-inspector ink-panel" data-ref="inspector"></section>
+
+      <div class="stratagem-dock ink-panel" aria-label="兵法锦囊">
+        <div class="strat-dock-title">锦囊</div>
+        ${stratagemsHtml}
+      </div>
 
       <footer class="hud-bottom">
         <button class="ink-btn mobile-dock-toggle" data-ref="dockToggle" data-action="toggleDock">收起建造栏</button>
@@ -766,6 +838,12 @@ export class HudController {
     this.bgmValueEl = this.q('[data-ref="bgmPct"]');
     this.buildDockEl = this.q('[data-ref="buildDock"]');
     this.dockToggleBtn = this.q('[data-ref="dockToggle"]') as HTMLButtonElement;
+    this.bossBarEl = this.q('[data-ref="bossBar"]');
+    this.stratagemButtons = {
+      ink_rain: this.q('[data-ref="strat-ink_rain"]') as HTMLButtonElement,
+      war_drums: this.q('[data-ref="strat-war_drums"]') as HTMLButtonElement,
+      fortify: this.q('[data-ref="strat-fortify"]') as HTMLButtonElement,
+    };
     this.buildButtons = {
       archer: this.q('[data-ref="build-archer"]') as HTMLButtonElement,
       frost: this.q('[data-ref="build-frost"]') as HTMLButtonElement,
@@ -843,6 +921,14 @@ export class HudController {
         const chosen = mapTarget.dataset.selectMap as MapId;
         this.setStageSelectVisible(false);
         this.engine?.selectMap(chosen);
+        return;
+      }
+
+      const stratTarget = (e.target as HTMLElement).closest(
+        '[data-stratagem]'
+      ) as HTMLElement | null;
+      if (stratTarget && stratTarget.dataset.stratagem) {
+        this.engine?.activateStratagem(stratTarget.dataset.stratagem as StratagemId);
         return;
       }
 

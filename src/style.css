@@ -1805,6 +1805,207 @@ body,
   font-size: 11px;
 }
 
+/* ---- Boss HP Banner (#2) & Active Stratagems Dock (#4) ---- */
+
+.boss-bar {
+  position: fixed;
+  top: 122px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-10px);
+  width: min(92vw, 440px);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 18;
+  border-color: rgba(184, 58, 40, 0.56);
+  background: rgba(34, 24, 22, 0.9);
+  color: #f8eedc;
+  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease;
+}
+
+.boss-bar.visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+.boss-seal {
+  width: 34px;
+  height: 34px;
+  border-radius: 5px;
+  background: var(--cinnabar);
+  color: #fff3de;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 226, 178, 0.5);
+}
+
+.boss-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.boss-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+
+.boss-head strong {
+  letter-spacing: 1.5px;
+}
+
+.boss-phase {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(255, 220, 148, 0.16);
+  color: #f2cf83;
+}
+
+.boss-phase.enraged {
+  background: rgba(226, 72, 46, 0.32);
+  color: #ff9c78;
+}
+
+.boss-hp-text {
+  margin-left: auto;
+  font-size: 11.5px;
+  opacity: 0.86;
+}
+
+.boss-track {
+  height: 9px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.boss-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #b83222 0%, #ef6834 100%);
+  transition: width 0.18s linear;
+}
+
+.stratagem-dock {
+  position: absolute;
+  left: 16px;
+  bottom: 124px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  z-index: 13;
+}
+
+.strat-dock-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-align: center;
+  letter-spacing: 2px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(38, 42, 46, 0.14);
+}
+
+.strat-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 6px;
+  border-radius: 5px;
+  border: 1.4px solid rgba(38, 42, 46, 0.26);
+  background: rgba(255, 251, 243, 0.84);
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.strat-btn:hover:not(:disabled) {
+  border-color: var(--cinnabar);
+  background: #fffdf7;
+  transform: translateX(2px);
+}
+
+.strat-btn:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.strat-btn.armed {
+  border-color: #2f8d85;
+  box-shadow: 0 0 0 2px rgba(69, 196, 186, 0.35);
+  background: #f0fbfa;
+}
+
+.strat-btn.buff-active {
+  border-color: #c58b28;
+  box-shadow: 0 0 0 2px rgba(214, 158, 52, 0.35);
+  background: #fff9ea;
+}
+
+.strat-seal {
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fbf5e8;
+  background: var(--teal);
+  flex-shrink: 0;
+}
+
+.strat-btn.war_drums .strat-seal {
+  background: #b87e28;
+}
+
+.strat-btn.fortify .strat-seal {
+  background: var(--cinnabar);
+}
+
+.strat-info {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.strat-name {
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.strat-name kbd {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(38, 42, 46, 0.1);
+  font-family: inherit;
+}
+
+.strat-status {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
 /* ---- Touch Camera & Responsive Mobile Layout (#6) ---- */
 
 #game-canvas {
@@ -1861,6 +2062,15 @@ body,
     display: none;
   }
   .camera-hint {
+    display: none;
+  }
+  .stratagem-dock {
+    left: 10px;
+    bottom: 132px;
+    padding: 5px 6px;
+    gap: 5px;
+  }
+  .strat-name kbd {
     display: none;
   }
   .tower-inspector {

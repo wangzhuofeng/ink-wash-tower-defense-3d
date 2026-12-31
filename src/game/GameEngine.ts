@@ -31,6 +31,7 @@ import {
   createTowerVisual,
 } from './models/towers';
 import {
+  ActiveBossSnapshot,
   AtmosphereId,
   AtmosphereMode,
   BattleRecap,
@@ -45,8 +46,11 @@ import {
   INITIAL_LIVES,
   LeaderboardEntry,
   MapId,
+  STRATAGEM_CONFIGS,
+  STRATAGEM_ORDER,
   SavedRunState,
   ScrollBannerEvent,
+  StratagemId,
   TOWER_CONFIGS,
   TargetMode,
   TowerAuraBuff,
@@ -81,6 +85,7 @@ interface TowerEntity {
   damageDealt: number;
   targetMode: TargetMode;
   cooldown: number;
+  stunTimer: number;
   recoilAmount: number;
   visual: TowerVisual;
   hitMesh: THREE.Mesh;
@@ -89,11 +94,23 @@ interface TowerEntity {
 interface EnemyEntity {
   id: number;
   type: EnemyType;
+  bossTitle?: string;
   hp: number;
   maxHp: number;
   speed: number;
   reward: number;
   baseDamage: number;
+  flying: boolean;
+  flyStart?: THREE.Vector3;
+  flyEnd?: THREE.Vector3;
+  flyTotalDist: number;
+  flyDist: number;
+  stealth: boolean;
+  revealedTimer: number;
+  isCurrentlyStealthed: boolean;
+  isBoss: boolean;
+  bossPhase2: boolean;
+  bossRoarTimer: number;
   laneIndex: number;
   segmentIndex: number;
   segmentDist: number;
@@ -204,6 +221,8 @@ export class GameEngine {
 
   // Visual overlays in 3D space
   private readonly rangeRing: THREE.Mesh;
+  private readonly stratagemReticle: THREE.Mesh;
+  private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.25);
   private readonly ghostGroup = new THREE.Group();
   private readonly ghostVisuals: Record<TowerType, TowerVisual>;
 
@@ -247,6 +266,16 @@ export class GameEngine {
   private selectedBuildType: TowerType | null = 'archer';
   private selectedTower: TowerEntity | null = null;
   private hoveredPad: BuildPadRuntime | null = null;
+
+  // Stratagem active skills state (#4)
+  private activeStratagemTarget: StratagemId | null = null;
+  private stratagemCooldowns: Record<StratagemId, number> = {
+    ink_rain: 0,
+    war_drums: 0,
+    fortify: 0,
+  };
+  private warDrumsTimer = 0;
+  private lastHudTickSecond = -1;
 
   private nextEnemyId = 1;
   private nextTowerId = 1;
@@ -367,6 +396,19 @@ export class GameEngine {
     this.rangeRing.position.y = 0.24;
     this.rangeRing.visible = false;
     this.scene.add(this.rangeRing);
+
+    const reticleGeo = new THREE.RingGeometry(5.65, 6.2, 48);
+    const reticleMat = new THREE.MeshBasicMaterial({
+      color: 0x45c4ba,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    });
+    this.stratagemReticle = new THREE.Mesh(reticleGeo, reticleMat);
+    this.stratagemReticle.rotation.x = -Math.PI / 2;
+    this.stratagemReticle.position.y = 0.32;
+    this.stratagemReticle.visible = false;
+    this.scene.add(this.stratagemReticle);
 
     this.ghostVisuals = {
       archer: createTowerVisual('archer', true),
@@ -779,9 +821,154 @@ export class GameEngine {
     this.selectedBuildType = type;
     if (type !== null) {
       this.selectedTower = null;
+      this.activeStratagemTarget = null;
+      this.stratagemReticle.visible = false;
     }
     this.updateSelectionVisuals();
     this.emitState();
+  }
+
+  public activateStratagem(id: StratagemId): void {
+    if (this.status === 'defeat') return;
+    const cfg = STRATAGEM_CONFIGS[id];
+    const cd = this.stratagemCooldowns[id];
+    if (cd > 0.05) {
+      this.callbacks.onNotice(
+        `「${cfg.name}」冷却中（还剩 ${Math.ceil(cd)} 秒）`,
+        'warn'
+      );
+      return;
+    }
+    if (cfg.cost > 0 && this.gold < cfg.cost) {
+      this.callbacks.onNotice(
+        `银两不足！「${cfg.name}」需 ${cfg.cost} 银两`,
+        'warn'
+      );
+      return;
+    }
+
+    this.audio.unlock();
+
+    if (cfg.needsTarget) {
+      // Toggle target reticle mode for Ink Rain
+      if (this.activeStratagemTarget === id) {
+        this.activeStratagemTarget = null;
+        this.stratagemReticle.visible = false;
+        this.emitState();
+        return;
+      }
+      this.activeStratagemTarget = id;
+      this.selectedBuildType = null;
+      this.selectedTower = null;
+      this.stratagemReticle.visible = true;
+      this.updateSelectionVisuals();
+      this.callbacks.onNotice(
+        '请在战场上点击释放「天降墨雨」（按 Esc 取消）',
+        'info'
+      );
+      this.emitState();
+      return;
+    }
+
+    if (id === 'war_drums') {
+      this.stratagemCooldowns.war_drums = cfg.cooldown;
+      this.warDrumsTimer = 8.0;
+      this.audio.playWarDrumsSkill();
+      for (const t of this.towers) {
+        this.effects.spawnPulseRing(t.pad.position, 2.6, INK_PALETTE.ochreGold);
+      }
+      this.callbacks.onScrollBanner?.({
+        seal: '鼓',
+        title: '兵法锦囊 · 急鼓催军',
+        subtitle: '三通战鼓雷动！全图古塔攻速提升 +50%（持续 8 秒）',
+        tone: 'milestone',
+      });
+      this.callbacks.onNotice('急鼓催军！全图防御塔攻速 +50%（8 秒）', 'good');
+      this.emitState();
+      return;
+    }
+
+    if (id === 'fortify') {
+      this.gold -= cfg.cost;
+      this.stratagemCooldowns.fortify = cfg.cooldown;
+      const beforeLives = this.lives;
+      this.lives = Math.min(INITIAL_LIVES, this.lives + 3);
+      const healed = this.lives - beforeLives;
+
+      // Raise a golden barricade shockwave at the citadel gate slowing nearby enemies
+      const gatePos =
+        this.pathLanes[0]?.[this.pathLanes[0].length - 1] ??
+        new THREE.Vector3(19, 0.3, 0);
+      this.effects.spawnPulseRing(gatePos, 11.5, INK_PALETTE.ochreGold);
+      let slowedCount = 0;
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        if (e.visual.root.position.distanceTo(gatePos) <= 16) {
+          e.chillFactor = Math.max(e.chillFactor, 0.45);
+          e.chillTimer = Math.max(e.chillTimer, 4.5);
+          e.visual.setChilled(true);
+          slowedCount += 1;
+        }
+      }
+      this.audio.playVictory();
+      const healMsg = healed > 0 ? `城防修缮 +${healed}` : '城防已满';
+      const slowMsg = slowedCount > 0 ? `，震滞 ${slowedCount} 只逼近妖魔` : '';
+      this.callbacks.onNotice(`固守城关！${healMsg}${slowMsg}`, 'good');
+      this.persistAutosave();
+      this.emitState();
+    }
+  }
+
+  public castInkRainAt(targetPos: THREE.Vector3): void {
+    const cfg = STRATAGEM_CONFIGS.ink_rain;
+    if (this.stratagemCooldowns.ink_rain > 0.05) return;
+
+    this.activeStratagemTarget = null;
+    this.stratagemReticle.visible = false;
+    this.stratagemCooldowns.ink_rain = cfg.cooldown;
+
+    const radius = 6.2;
+    const damage = Math.round(
+      115 * Math.pow(Math.max(1, this.currentWaveDef.hpMultiplier), 0.58)
+    );
+    this.effects.spawnInkRainStrike(targetPos, radius);
+    this.audio.playFrostHit();
+    this.audio.playCannonExplosion();
+
+    let hits = 0;
+    const rSq = radius * radius;
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      const dx = e.visual.root.position.x - targetPos.x;
+      const dz = e.visual.root.position.z - targetPos.z;
+      if (dx * dx + dz * dz <= rSq) {
+        hits += 1;
+        if (e.stealth) {
+          e.revealedTimer = Math.max(e.revealedTimer, 5.0);
+        }
+        e.chillFactor = Math.max(e.chillFactor, 0.45);
+        e.chillTimer = Math.max(e.chillTimer, 4.0);
+        e.visual.setChilled(true);
+        this.damageEnemy(e, damage, null, 0x76ebe2);
+      }
+    }
+
+    this.callbacks.onNotice(
+      hits > 0
+        ? `天降墨雨命中 ${hits} 只妖魔（每只 ${damage} 伤害并强力减速）`
+        : '天降墨雨已落下',
+      'good'
+    );
+    this.emitState();
+  }
+
+  private resetStratagems(): void {
+    this.activeStratagemTarget = null;
+    this.stratagemReticle.visible = false;
+    this.stratagemCooldowns.ink_rain = 0;
+    this.stratagemCooldowns.war_drums = 0;
+    this.stratagemCooldowns.fortify = 0;
+    this.warDrumsTimer = 0;
   }
 
   public startNextWave(): void {
@@ -937,6 +1124,7 @@ export class GameEngine {
     this.status = 'ready';
     this.kills = 0;
     this.resetDamageStats();
+    this.resetStratagems();
     this.selectedTower = null;
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
@@ -1077,6 +1265,7 @@ export class GameEngine {
     this.status = 'ready';
     this.kills = 0;
     this.resetDamageStats();
+    this.resetStratagems();
     this.selectedTower = null;
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
@@ -1153,6 +1342,7 @@ export class GameEngine {
     this.status = 'ready';
     this.kills = 0;
     this.resetDamageStats();
+    this.resetStratagems();
     this.selectedTower = null;
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
@@ -1243,7 +1433,15 @@ export class GameEngine {
       this.selectBuildType('bagua');
     } else if (key === '6') {
       this.selectBuildType('furnace');
+    } else if (key === 'z') {
+      this.activateStratagem('ink_rain');
+    } else if (key === 'x') {
+      this.activateStratagem('war_drums');
+    } else if (key === 'c') {
+      this.activateStratagem('fortify');
     } else if (key === 'escape') {
+      this.activeStratagemTarget = null;
+      this.stratagemReticle.visible = false;
       this.selectedBuildType = null;
       this.selectedTower = null;
       this.updateSelectionVisuals();
@@ -1301,6 +1499,18 @@ export class GameEngine {
   private handlePointerMove = (e: PointerEvent): void => {
     if (e.pointerType === 'touch' && this.activePointers.size > 1) return;
     this.updatePointerNdc(e);
+
+    if (this.activeStratagemTarget === 'ink_rain') {
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const hitPt = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(this.groundPlane, hitPt)) {
+        this.stratagemReticle.position.set(hitPt.x, 0.32, hitPt.z);
+        this.stratagemReticle.visible = true;
+      }
+      this.canvas.style.cursor = 'crosshair';
+      return;
+    }
+
     const padHit = this.raycastPads();
     if (padHit !== this.hoveredPad) {
       this.hoveredPad = padHit;
@@ -1334,6 +1544,16 @@ export class GameEngine {
     if (dist > tapThreshold || (btn !== 0 && e.pointerType === 'mouse')) return;
 
     this.updatePointerNdc(e);
+
+    // 0. If Ink Rain stratagem reticle is armed, cast immediately at clicked battlefield point!
+    if (this.activeStratagemTarget === 'ink_rain') {
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const hitPt = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(this.groundPlane, hitPt)) {
+        this.castInkRainAt(hitPt);
+      }
+      return;
+    }
 
     // 1. WYSIWYG priority in build mode: if the ghost tower is shown on an empty pad,
     // clicking ALWAYS confirms that exact pad (never stolen by a neighboring tower hitbox
@@ -1447,6 +1667,7 @@ export class GameEngine {
       damageDealt,
       targetMode: targetMode ?? defaultMode,
       cooldown: 0.15,
+      stunTimer: 0,
       recoilAmount: 0,
       visual,
       hitMesh,
@@ -1624,10 +1845,34 @@ export class GameEngine {
       this.paused || this.status === 'defeat' ? 0 : rawDt * this.gameSpeed;
 
     if (simDt > 0) {
+      // Tick active stratagem cooldowns & War Drums buff timer
+      let stratagemDirty = false;
+      for (const sid of STRATAGEM_ORDER) {
+        if (this.stratagemCooldowns[sid] > 0) {
+          this.stratagemCooldowns[sid] = Math.max(
+            0,
+            this.stratagemCooldowns[sid] - simDt
+          );
+          stratagemDirty = true;
+        }
+      }
+      if (this.warDrumsTimer > 0) {
+        this.warDrumsTimer = Math.max(0, this.warDrumsTimer - simDt);
+        stratagemDirty = true;
+      }
+
       this.updateWaveSpawner(simDt);
       this.updateEnemies(simDt);
       this.updateTowers(simDt);
       this.updateProjectiles(simDt);
+
+      // Periodic 0.5s HUD sync for smooth cooldown countdowns & Boss HP bar
+      const tickHalfSec = Math.floor(this.totalElapsed * 2);
+      const hasLiveBoss = this.enemies.some((e) => e.alive && e.isBoss);
+      if ((stratagemDirty || hasLiveBoss) && tickHalfSec !== this.lastHudTickSecond) {
+        this.lastHudTickSecond = tickHalfSec;
+        this.emitState();
+      }
     }
 
     // Billboard enemy HP bars toward the active camera at all times
@@ -1808,34 +2053,95 @@ export class GameEngine {
     }
   }
 
-  private spawnEnemy(type: EnemyType): void {
+  private spawnEnemy(
+    type: EnemyType,
+    overrideSpawn?: { laneIndex: number; segmentIndex: number; segmentDist: number }
+  ): void {
     const scaled = getScaledEnemyStats(type, this.waveNumber, this.difficulty);
+    const cfg = ENEMY_CONFIGS[type];
 
     const laneCount = Math.max(1, this.pathLanes.length);
-    const laneIndex = this.nextLaneCursor % laneCount;
-    this.nextLaneCursor += 1;
-    const lane = this.pathLanes[laneIndex];
+    const laneIndex = overrideSpawn
+      ? overrideSpawn.laneIndex
+      : this.nextLaneCursor++ % laneCount;
+    const lane = this.pathLanes[laneIndex] ?? this.pathLanes[0];
 
     const visual = createEnemyVisual(type);
-    const start = lane[0];
-    visual.root.position.copy(start);
+    const flying = Boolean(cfg.flying);
+    const stealth = Boolean(cfg.stealth);
+    const isBoss = Boolean(cfg.isBoss);
 
-    // Orient toward first segment
-    const next = lane[1] ?? start;
-    visual.root.lookAt(next.x, start.y, next.z);
+    let flyStart: THREE.Vector3 | undefined;
+    let flyEnd: THREE.Vector3 | undefined;
+    let flyTotalDist = 0;
+
+    if (flying) {
+      const startGround = lane[0];
+      const endGround = lane[lane.length - 1];
+      const altitude = Math.max(startGround.y, endGround.y) + 3.2;
+      flyStart = new THREE.Vector3(startGround.x, altitude, startGround.z);
+      flyEnd = new THREE.Vector3(endGround.x, altitude, endGround.z);
+      flyTotalDist = Math.max(1, flyStart.distanceTo(flyEnd));
+      visual.root.position.copy(flyStart);
+      visual.root.lookAt(flyEnd.x, altitude, flyEnd.z);
+    } else if (overrideSpawn) {
+      const a = lane[overrideSpawn.segmentIndex] ?? lane[0];
+      const b = lane[overrideSpawn.segmentIndex + 1] ?? a;
+      const segLen =
+        this.laneSegmentLengths[laneIndex]?.[overrideSpawn.segmentIndex] ?? 1;
+      const frac = segLen > 0 ? overrideSpawn.segmentDist / segLen : 0;
+      visual.root.position.lerpVectors(a, b, frac);
+      visual.root.lookAt(b.x, visual.root.position.y, b.z);
+    } else {
+      const start = lane[0];
+      visual.root.position.copy(start);
+      const next = lane[1] ?? start;
+      visual.root.lookAt(next.x, start.y, next.z);
+    }
+
+    if (stealth) {
+      visual.setStealth(true);
+    }
+
     this.scene.add(visual.root);
+
+    let bossTitle: string | undefined;
+    if (isBoss) {
+      const bossNames = ['镇岳墨蛟王', '九尾玄狐皇', '焚天饕餮尊', '冥海鲲鹏王'];
+      const tierIdx = Math.max(0, Math.floor(this.waveNumber / 10) - 1);
+      bossTitle = bossNames[tierIdx % bossNames.length];
+      this.audio.playBossRoar();
+      this.callbacks.onScrollBanner?.({
+        seal: '王',
+        title: `山海巨妖 · ${bossTitle}`,
+        subtitle: `第 ${this.waveNumber} 波 Boss 降临！半血召唤妖仆并周期震晕古塔`,
+        tone: 'milestone',
+      });
+    }
 
     this.enemies.push({
       id: this.nextEnemyId++,
       type,
+      bossTitle,
       hp: scaled.maxHp,
       maxHp: scaled.maxHp,
       speed: scaled.speed,
       reward: scaled.reward,
       baseDamage: scaled.baseDamage,
+      flying,
+      flyStart,
+      flyEnd,
+      flyTotalDist,
+      flyDist: 0,
+      stealth,
+      revealedTimer: 0,
+      isCurrentlyStealthed: stealth,
+      isBoss,
+      bossPhase2: false,
+      bossRoarTimer: 7.5,
       laneIndex,
-      segmentIndex: 0,
-      segmentDist: 0,
+      segmentIndex: overrideSpawn?.segmentIndex ?? 0,
+      segmentDist: overrideSpawn?.segmentDist ?? 0,
       totalProgress: 0,
       walkCycle: Math.random() * 10,
       hitFlashTimer: 0,
@@ -1982,7 +2288,92 @@ export class GameEngine {
         }
       }
 
-      // Advance along path (bleeding slow & frost chill stack smoothly without hard plateau)
+      // Stealth detection for 画皮魅影 (revealed by Bagua Aura, close tower proximity, or Ink Rain/AoE)
+      if (e.stealth) {
+        if (e.revealedTimer > 0) {
+          e.revealedTimer = Math.max(0, e.revealedTimer - dt);
+        }
+        let detected = e.revealedTimer > 0;
+        if (!detected) {
+          const ex = e.visual.root.position.x;
+          const ez = e.visual.root.position.z;
+          for (const t of this.towers) {
+            const dx = t.pad.position.x - ex;
+            const dz = t.pad.position.z - ez;
+            const detectR =
+              t.type === 'bagua'
+                ? getTowerLevelStats('bagua', t.level).range
+                : 4.6;
+            if (dx * dx + dz * dz <= detectR * detectR) {
+              detected = true;
+              break;
+            }
+          }
+        }
+        const shouldBeStealthed = !detected;
+        if (shouldBeStealthed !== e.isCurrentlyStealthed) {
+          e.isCurrentlyStealthed = shouldBeStealthed;
+          e.visual.setStealth(shouldBeStealthed);
+        }
+      }
+
+      // Boss Phase 2 (50% HP summon) & periodic tower-stunning roar
+      if (e.isBoss) {
+        if (!e.bossPhase2 && e.hp <= e.maxHp * 0.5) {
+          e.bossPhase2 = true;
+          this.audio.playBossRoar();
+          this.effects.spawnPulseRing(
+            e.visual.root.position,
+            7.5,
+            INK_PALETTE.cinnabarBright
+          );
+          this.callbacks.onNotice(
+            `${e.bossTitle ?? '山海巨妖'}狂暴！召唤灵狐与画皮魅影突袭！`,
+            'warn'
+          );
+          const posHint = {
+            laneIndex: e.laneIndex,
+            segmentIndex: e.segmentIndex,
+            segmentDist: e.segmentDist,
+          };
+          this.spawnEnemy('fox', posHint);
+          this.spawnEnemy('fox', posHint);
+          this.spawnEnemy('phantom', posHint);
+          stateDirty = true;
+        }
+        e.bossRoarTimer -= dt;
+        if (e.bossRoarTimer <= 0) {
+          e.bossRoarTimer = 9.0;
+          this.audio.playBossRoar();
+          this.effects.spawnPulseRing(e.visual.root.position, 6.8, 0x9c2824);
+          let nearestTower: TowerEntity | null = null;
+          let bestDistSq = 6.8 * 6.8;
+          for (const t of this.towers) {
+            if (t.type === 'bagua') continue;
+            const dx = t.pad.position.x - e.visual.root.position.x;
+            const dz = t.pad.position.z - e.visual.root.position.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              nearestTower = t;
+            }
+          }
+          if (nearestTower) {
+            nearestTower.stunTimer = Math.max(nearestTower.stunTimer, 2.2);
+            this.effects.spawnPulseRing(
+              nearestTower.pad.position,
+              2.2,
+              INK_PALETTE.cinnabar
+            );
+            this.callbacks.onNotice(
+              `${e.bossTitle ?? '妖王'}怒吼震晕了一座${TOWER_CONFIGS[nearestTower.type].name}！`,
+              'warn'
+            );
+          }
+        }
+      }
+
+      // Advance along path (flying kites soar in a straight aerial vector directly to the citadel!)
       const bleedScale = e.bleeding ? BLEED_SPEED_MULTIPLIER : 1.0;
       const chillScale = e.chillTimer > 0 ? 1 - e.chillFactor : 1.0;
       const moveScale = Math.max(0.15, bleedScale * chillScale);
@@ -1990,25 +2381,60 @@ export class GameEngine {
       e.totalProgress += step;
       e.walkCycle += dt * moveScale;
 
-      const lane = this.pathLanes[e.laneIndex] ?? this.pathLanes[0];
-      const segLengths =
-        this.laneSegmentLengths[e.laneIndex] ?? this.laneSegmentLengths[0];
-
       let leaked = false;
-      while (step > 0) {
-        const segLen = segLengths[e.segmentIndex];
-        const remaining = segLen - e.segmentDist;
-        if (step >= remaining) {
-          step -= remaining;
-          e.segmentIndex += 1;
-          e.segmentDist = 0;
-          if (e.segmentIndex >= segLengths.length) {
-            leaked = true;
-            break;
-          }
+      if (e.flying && e.flyStart && e.flyEnd) {
+        e.flyDist += step;
+        if (e.flyDist >= e.flyTotalDist) {
+          leaked = true;
         } else {
-          e.segmentDist += step;
-          step = 0;
+          const frac = e.flyDist / e.flyTotalDist;
+          e.visual.root.position.lerpVectors(e.flyStart, e.flyEnd, frac);
+          const targetYaw = Math.atan2(
+            e.flyEnd.x - e.flyStart.x,
+            e.flyEnd.z - e.flyStart.z
+          );
+          e.visual.root.rotation.y = lerpAngle(
+            e.visual.root.rotation.y,
+            targetYaw,
+            Math.min(1, dt * 10)
+          );
+        }
+      } else {
+        const lane = this.pathLanes[e.laneIndex] ?? this.pathLanes[0];
+        const segLengths =
+          this.laneSegmentLengths[e.laneIndex] ?? this.laneSegmentLengths[0];
+
+        while (step > 0) {
+          const segLen = segLengths[e.segmentIndex];
+          const remaining = segLen - e.segmentDist;
+          if (step >= remaining) {
+            step -= remaining;
+            e.segmentIndex += 1;
+            e.segmentDist = 0;
+            if (e.segmentIndex >= segLengths.length) {
+              leaked = true;
+              break;
+            }
+          } else {
+            e.segmentDist += step;
+            step = 0;
+          }
+        }
+
+        if (!leaked) {
+          const a = lane[e.segmentIndex];
+          const b = lane[e.segmentIndex + 1];
+          const segLen = segLengths[e.segmentIndex];
+          const frac = segLen > 0 ? e.segmentDist / segLen : 0;
+
+          e.visual.root.position.lerpVectors(a, b, frac);
+
+          const targetYaw = Math.atan2(b.x - a.x, b.z - a.z);
+          e.visual.root.rotation.y = lerpAngle(
+            e.visual.root.rotation.y,
+            targetYaw,
+            Math.min(1, dt * 10)
+          );
         }
       }
 
@@ -2019,7 +2445,7 @@ export class GameEngine {
         this.lives = Math.max(0, this.lives - e.baseDamage);
         this.audio.playLeak();
         this.callbacks.onNotice(
-          `${ENEMY_CONFIGS[e.type].name}冲入城门！城防 -${e.baseDamage}`,
+          `${e.bossTitle ?? ENEMY_CONFIGS[e.type].name}冲入城门！城防 -${e.baseDamage}`,
           'warn'
         );
         if (this.lives <= 0) {
@@ -2033,21 +2459,6 @@ export class GameEngine {
         stateDirty = true;
         continue;
       }
-
-      // Position & smooth heading interpolation
-      const a = lane[e.segmentIndex];
-      const b = lane[e.segmentIndex + 1];
-      const segLen = segLengths[e.segmentIndex];
-      const frac = segLen > 0 ? e.segmentDist / segLen : 0;
-
-      e.visual.root.position.lerpVectors(a, b, frac);
-
-      const targetYaw = Math.atan2(b.x - a.x, b.z - a.z);
-      e.visual.root.rotation.y = lerpAngle(
-        e.visual.root.rotation.y,
-        targetYaw,
-        Math.min(1, dt * 10)
-      );
 
       e.visual.animate(this.totalElapsed, e.walkCycle);
     }
@@ -2067,9 +2478,16 @@ export class GameEngine {
         continue;
       }
 
+      if (tower.stunTimer > 0) {
+        tower.stunTimer = Math.max(0, tower.stunTimer - dt);
+        continue;
+      }
+
       const aura = this.computeTowerAuraBuff(tower);
+      const drumsBoost = this.warDrumsTimer > 0 ? 0.5 : 0;
       const effectiveRange = baseStats.range * (1 + aura.rangeBonus);
-      const effectiveFireRate = baseStats.fireRate * (1 + aura.rateBonus);
+      const effectiveFireRate =
+        baseStats.fireRate * (1 + aura.rateBonus + drumsBoost);
       const effectiveStats: TowerLevelStats =
         aura.damageBonus > 0 || aura.rateBonus > 0 || aura.rangeBonus > 0
           ? {
@@ -2142,6 +2560,14 @@ export class GameEngine {
     const tz = tower.pad.position.z;
     const rangeSq = range * range;
 
+    const canHitEnemy = (e: EnemyEntity): boolean => {
+      if (!e.alive) return false;
+      if (e.stealth && e.isCurrentlyStealthed) return false;
+      // Ground cannon bombards cannot target flying Paper Kites
+      if (e.flying && tower.type === 'cannon') return false;
+      return true;
+    };
+
     if (tower.targetMode === 'smart_frost') {
       let bestUnchilled: EnemyEntity | null = null;
       let bestUnchilledProgress = -1;
@@ -2150,7 +2576,7 @@ export class GameEngine {
       let soonestThawProgress = -1;
 
       for (const e of this.enemies) {
-        if (!e.alive) continue;
+        if (!canHitEnemy(e)) continue;
         const dx = e.visual.root.position.x - tx;
         const dz = e.visual.root.position.z - tz;
         if (dx * dx + dz * dz > rangeSq) continue;
@@ -2189,7 +2615,7 @@ export class GameEngine {
     let bestTieBreak = -1;
 
     for (const e of this.enemies) {
-      if (!e.alive) continue;
+      if (!canHitEnemy(e)) continue;
       const dx = e.visual.root.position.x - tx;
       const dz = e.visual.root.position.z - tz;
       const dSq = dx * dx + dz * dz;
@@ -2605,16 +3031,21 @@ export class GameEngine {
   private damageEnemy(
     enemy: EnemyEntity,
     amount: number,
-    sourceTower: TowerEntity,
+    sourceTower: TowerEntity | null,
     flashColor = INK_PALETTE.cinnabarBright
   ): void {
     if (!enemy.alive) return;
+    if (enemy.stealth) {
+      enemy.revealedTimer = Math.max(enemy.revealedTimer, 3.5);
+    }
     const actualDamage = Math.min(enemy.hp, Math.max(0, amount));
     this.recordDamage(actualDamage, sourceTower);
     enemy.hp -= amount;
     enemy.hitFlashTimer = 0.14;
     enemy.hitFlashColor = flashColor;
-    enemy.lastDamagedBy = sourceTower;
+    if (sourceTower) {
+      enemy.lastDamagedBy = sourceTower;
+    }
     const hpRatio = enemy.hp / enemy.maxHp;
     enemy.visual.setHpRatio(hpRatio);
 
@@ -2647,8 +3078,18 @@ export class GameEngine {
     }
 
     const deathPos = enemy.visual.root.position.clone();
-    deathPos.y += 0.9;
-    this.effects.spawnEnemyDeath(deathPos, enemy.type === 'golem');
+    deathPos.y += enemy.isBoss ? 1.8 : 0.9;
+    this.effects.spawnEnemyDeath(deathPos, enemy.type === 'golem' || enemy.isBoss);
+    if (enemy.isBoss) {
+      const before = this.lives;
+      this.lives = Math.min(INITIAL_LIVES, this.lives + 2);
+      const healed = this.lives - before;
+      this.audio.playVictory();
+      this.callbacks.onNotice(
+        `斩杀山海巨妖「${enemy.bossTitle ?? '妖王'}」！赏银 +${enemy.reward}${healed > 0 ? ` · 城防 +${healed}` : ''}`,
+        'good'
+      );
+    }
     this.emitState();
   }
 
@@ -2696,6 +3137,16 @@ export class GameEngine {
       selectedTower: this.selectedTower
         ? this.toTowerSnapshot(this.selectedTower)
         : null,
+      activeStratagemTarget: this.activeStratagemTarget,
+      stratagems: STRATAGEM_ORDER.map((id) => ({
+        id,
+        cooldownRemaining: Number(this.stratagemCooldowns[id].toFixed(1)),
+        maxCooldown: STRATAGEM_CONFIGS[id].cooldown,
+        activeRemaining:
+          id === 'war_drums' ? Number(this.warDrumsTimer.toFixed(1)) : 0,
+      })),
+      warDrumsRemaining: Number(this.warDrumsTimer.toFixed(1)),
+      activeBoss: this.getActiveBossSnapshot(),
       muted: this.audio.muted,
       volume: this.audio.volume,
       bgmMuted: this.audio.bgmMuted,
@@ -2717,6 +3168,17 @@ export class GameEngine {
         : null,
       recap: this.lastRecap,
     });
+  }
+  private getActiveBossSnapshot(): ActiveBossSnapshot | null {
+    const boss = this.enemies.find((e) => e.alive && e.isBoss);
+    if (!boss) return null;
+    return {
+      name: boss.bossTitle ?? ENEMY_CONFIGS.boss.name,
+      title: `第 ${this.waveNumber} 波 · 山海巨妖`,
+      hp: Math.max(0, Math.round(boss.hp)),
+      maxHp: Math.round(boss.maxHp),
+      phase2Triggered: boss.bossPhase2,
+    };
   }
 }
 
