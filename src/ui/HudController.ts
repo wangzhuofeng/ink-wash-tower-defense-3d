@@ -10,6 +10,7 @@ import {
   MapId,
   ScrollBannerEvent,
   TOWER_CONFIGS,
+  TargetMode,
   TowerType,
 } from '../game/types';
 import { toChineseNumeral } from '../game/waveRules';
@@ -20,12 +21,24 @@ const TOWER_ORDER: readonly TowerType[] = [
   'frost',
   'cannon',
   'lightning',
+  'bagua',
+  'furnace',
 ];
+
+const TARGET_MODE_LABELS: Record<TargetMode, string> = {
+  smart_frost: '未冻',
+  first: '最前',
+  strongest: '高血',
+  weakest: '残血',
+  closest: '最近',
+};
 
 export class HudController {
   private readonly root: HTMLElement;
   private engine: GameEngine | null = null;
   private showCodex = false;
+  private showAudioMixer = false;
+  private dockCollapsed = false;
   private showStageSelect = true;
   private showExitConfirm = false;
   private wasPausedBeforeExitConfirm = false;
@@ -55,12 +68,20 @@ export class HudController {
   private exitBtn!: HTMLButtonElement;
   private stageSelectBackdropEl!: HTMLElement;
   private stageDiffHintEl!: HTMLElement;
+  private resumeBannerEl!: HTMLElement;
   private exitConfirmBackdropEl!: HTMLElement;
   private atmosphereBtn!: HTMLButtonElement;
   private qualityBtn!: HTMLButtonElement;
+  private audioMixerBtn!: HTMLButtonElement;
+  private audioPopoverEl!: HTMLElement;
   private muteBtn!: HTMLButtonElement;
   private volumeSliderEl!: HTMLInputElement;
   private volumeValueEl!: HTMLElement;
+  private bgmMuteBtn!: HTMLButtonElement;
+  private bgmSliderEl!: HTMLInputElement;
+  private bgmValueEl!: HTMLElement;
+  private buildDockEl!: HTMLElement;
+  private dockToggleBtn!: HTMLButtonElement;
   private buildButtons!: Record<TowerType, HTMLButtonElement>;
   private cancelBuildBtn!: HTMLButtonElement;
   private inspectorEl!: HTMLElement;
@@ -69,6 +90,7 @@ export class HudController {
   private modalEl!: HTMLElement;
   private modalTitleEl!: HTMLElement;
   private modalBodyEl!: HTMLElement;
+  private modalRecapEl!: HTMLElement;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -204,7 +226,7 @@ export class HudController {
       atmoPreset.vignetteColor
     );
 
-    this.muteBtn.textContent = state.muted ? '静音' : '古韵';
+    this.muteBtn.textContent = state.muted ? '已静音' : '开启';
     this.muteBtn.classList.toggle('muted', state.muted);
 
     const pct = Math.round(state.volume * 100);
@@ -213,6 +235,43 @@ export class HudController {
     }
     this.volumeSliderEl.style.setProperty('--vol-pct', `${pct}%`);
     this.volumeValueEl.textContent = `${pct}%`;
+
+    this.bgmMuteBtn.textContent = state.bgmMuted ? '已静音' : '开启';
+    this.bgmMuteBtn.classList.toggle('muted', state.bgmMuted);
+    const bgmPct = Math.round(state.bgmVolume * 100);
+    if (Number(this.bgmSliderEl.value) !== bgmPct) {
+      this.bgmSliderEl.value = String(bgmPct);
+    }
+    this.bgmSliderEl.style.setProperty('--vol-pct', `${bgmPct}%`);
+    this.bgmValueEl.textContent = `${bgmPct}%`;
+
+    const allSilent = state.muted && state.bgmMuted;
+    this.audioMixerBtn.textContent = allSilent ? '音律·静' : '音律';
+    this.audioMixerBtn.classList.toggle('muted', allSilent);
+
+    // Resume saved run banner inside FrontPage Stage Select modal
+    const saved = state.savedRunSummary;
+    if (saved) {
+      const savedMap = MAP_DEFINITIONS[saved.mapId];
+      const savedDiff = DIFFICULTY_CONFIGS[saved.difficulty];
+      this.resumeBannerEl.innerHTML = `
+        <div class="resume-info">
+          <span class="resume-seal">续</span>
+          <div>
+            <strong>检测到未竟战局：${savedMap.name} · 第 ${saved.waveNumber} 波</strong>
+            <span>${savedDiff.name}（${savedDiff.tierLabel}）· 已筑 ${saved.towerCount} 座古塔 · 余银 ${saved.gold}</span>
+          </div>
+        </div>
+        <div class="resume-actions">
+          <button class="ink-btn seal-btn" data-action="resumeSave">续守前局</button>
+          <button class="ink-btn" data-action="clearSave">清除存档</button>
+        </div>
+      `;
+      this.resumeBannerEl.classList.add('visible');
+    } else {
+      this.resumeBannerEl.classList.remove('visible');
+      this.resumeBannerEl.innerHTML = '';
+    }
 
     // Build cards active & affordability state
     for (const type of TOWER_ORDER) {
@@ -229,17 +288,67 @@ export class HudController {
     // Selected tower inspector
     this.renderInspector(state);
 
-    // Defeat modal
+    // Defeat modal with Battle Recap & Top-5 Leaderboard
     if (state.status === 'defeat') {
       this.modalEl.classList.add('visible');
-      this.modalTitleEl.textContent = '关隘失守 · 卷土重来';
+      this.modalTitleEl.textContent = '关隘失守 · 山河复盘';
       const recordNote =
         state.wavesCleared > 0 && state.wavesCleared >= state.bestWave
           ? `（刷新最高纪录：守住 ${state.wavesCleared} 波！）`
           : state.bestWave > 0
             ? `（历史最高：守住 ${state.bestWave} 波）`
             : '';
-      this.modalBodyEl.textContent = `妖潮于第 ${state.waveNumber} 波攻破城门，本局（${diffCfg.name}·${diffCfg.tierLabel}）共守住 ${state.wavesCleared} 波、斩妖 ${state.kills} 只${recordNote}。调整四类古塔阵型，继续冲击更高波次！`;
+      this.modalBodyEl.textContent = `妖潮于第 ${state.waveNumber} 波攻破城门，本局（${mapDef.name} · ${diffCfg.name}）共守住 ${state.wavesCleared} 波、斩妖 ${state.kills} 只${recordNote}。`;
+
+      const recap = state.recap;
+      if (recap) {
+        const mvpHtml = recap.mvp
+          ? `<div class="recap-mvp">
+               <span class="recap-badge">本局 MVP</span>
+               <strong>${TOWER_CONFIGS[recap.mvp.type].name} · ${toChineseNumeral(recap.mvp.level)}阶</strong>
+               <span>输出 ${recap.mvp.damageDealt.toLocaleString()} · 斩妖 ${recap.mvp.kills}</span>
+             </div>`
+          : '';
+        const barsHtml =
+          recap.damageByType.length > 0
+            ? `<div class="recap-section">
+                 <div class="recap-title">总输出 ${recap.totalDamage.toLocaleString()} · 各塔伤害占比</div>
+                 <div class="recap-bars">
+                   ${recap.damageByType
+                     .map(
+                       (d) => `
+                     <div class="recap-bar-row">
+                       <span class="recap-bar-name">${TOWER_CONFIGS[d.type].name}</span>
+                       <div class="recap-bar-track"><div class="recap-bar-fill ${d.type}" style="width:${Math.max(4, d.share)}%"></div></div>
+                       <span class="recap-bar-val">${d.share}%</span>
+                     </div>`
+                     )
+                     .join('')}
+                 </div>
+               </div>`
+            : '';
+        const boardHtml =
+          recap.leaderboard.length > 0
+            ? `<div class="recap-section">
+                 <div class="recap-title">山河战绩榜（历史前五）</div>
+                 <div class="recap-board">
+                   ${recap.leaderboard
+                     .map(
+                       (row, idx) => `
+                     <div class="recap-board-row">
+                       <span class="rank">#${idx + 1}</span>
+                       <span>${MAP_DEFINITIONS[row.mapId]?.name ?? row.mapId} · ${DIFFICULTY_CONFIGS[row.difficulty]?.name ?? ''}</span>
+                       <strong>${row.wavesCleared} 波 / ${row.kills} 妖</strong>
+                     </div>`
+                     )
+                     .join('')}
+                 </div>
+               </div>`
+            : '';
+        this.modalRecapEl.innerHTML = `${mvpHtml}${barsHtml}${boardHtml}`;
+      } else {
+        this.modalRecapEl.innerHTML = '';
+      }
     } else {
       this.modalEl.classList.remove('visible');
     }
@@ -271,33 +380,88 @@ export class HudController {
         ? `淬炼 · ${tower.stats.upgradeCost} 银`
         : `进阶 · ${tower.stats.upgradeCost} 银`;
 
-    let thirdStatHtml: string;
-    if (tower.type === 'archer') {
-      thirdStatHtml = `<div><span>齐射</span><strong>${tower.stats.projectileCount} 箭</strong></div>`;
-    } else if (tower.type === 'frost') {
-      const pct = Math.round((tower.stats.slowFactor ?? 0.32) * 100);
-      thirdStatHtml = `<div><span>寒霜减速</span><strong>-${pct}%</strong></div>`;
-    } else if (tower.type === 'lightning') {
-      thirdStatHtml = `<div><span>连锁</span><strong>${tower.stats.chainCount ?? 2} 目标</strong></div>`;
+    const hasBuff =
+      tower.auraBuff.damageBonus > 0 ||
+      tower.auraBuff.rateBonus > 0 ||
+      tower.auraBuff.rangeBonus > 0;
+    const buffTagHtml = hasBuff
+      ? `<div class="inspector-buff-tag">八卦增幅：攻击 +${Math.round(tower.auraBuff.damageBonus * 100)}% · 攻速 +${Math.round(tower.auraBuff.rateBonus * 100)}% · 射程 +${Math.round(tower.auraBuff.rangeBonus * 100)}%</div>`
+      : '';
+
+    let statsGridHtml: string;
+    if (tower.type === 'bagua') {
+      statsGridHtml = `
+        <div><span>增伤光环</span><strong>+${Math.round((tower.stats.auraDamageBonus ?? 0.2) * 100)}%</strong></div>
+        <div><span>增速光环</span><strong>+${Math.round((tower.stats.auraRateBonus ?? 0.16) * 100)}%</strong></div>
+        <div><span>增程光环</span><strong>+${Math.round((tower.stats.auraRangeBonus ?? 0.08) * 100)}%</strong></div>
+        <div><span>阵域 / 友塔</span><strong>${tower.stats.range.toFixed(1)} · ${tower.buffedAlliesCount}座</strong></div>
+      `;
     } else {
-      thirdStatHtml = `<div><span>爆炸范围</span><strong>${tower.stats.splashRadius.toFixed(1)}</strong></div>`;
+      const effDmg = Math.round(tower.stats.damage * (1 + tower.auraBuff.damageBonus));
+      const effRate = tower.stats.fireRate * (1 + tower.auraBuff.rateBonus);
+      const effRange = tower.stats.range * (1 + tower.auraBuff.rangeBonus);
+
+      let thirdStatHtml: string;
+      if (tower.type === 'archer') {
+        thirdStatHtml = `<div><span>齐射</span><strong>${tower.stats.projectileCount} 箭</strong></div>`;
+      } else if (tower.type === 'frost') {
+        const pct = Math.round((tower.stats.slowFactor ?? 0.32) * 100);
+        thirdStatHtml = `<div><span>寒霜减速</span><strong>-${pct}%</strong></div>`;
+      } else if (tower.type === 'lightning') {
+        thirdStatHtml = `<div><span>连锁</span><strong>${tower.stats.chainCount ?? 2} 目标</strong></div>`;
+      } else if (tower.type === 'furnace') {
+        const pctHp = ((tower.stats.burnPercentHp ?? 0.018) * 100).toFixed(1);
+        thirdStatHtml = `<div><span>业火灼烧</span><strong>${Math.round((tower.stats.burnDps ?? 14) * (1 + tower.auraBuff.damageBonus))}+${pctHp}%/s</strong></div>`;
+      } else {
+        thirdStatHtml = `<div><span>爆炸范围</span><strong>${tower.stats.splashRadius.toFixed(1)}</strong></div>`;
+      }
+
+      statsGridHtml = `
+        <div><span>攻击</span><strong>${effDmg}</strong></div>
+        <div><span>攻速</span><strong>${effRate.toFixed(2)}/秒</strong></div>
+        ${thirdStatHtml}
+        <div><span>射程</span><strong>${effRange.toFixed(1)}</strong></div>
+      `;
     }
+
+    const modeOptions: TargetMode[] =
+      tower.type === 'frost'
+        ? ['smart_frost', 'first', 'strongest', 'weakest', 'closest']
+        : ['first', 'strongest', 'weakest', 'closest'];
+    const targetModeHtml =
+      tower.type === 'bagua'
+        ? ''
+        : `<div class="inspector-target-row">
+             <span class="target-label">索敌</span>
+             <div class="target-pills">
+               ${modeOptions
+                 .map(
+                   (m) =>
+                     `<button class="target-pill ${tower.targetMode === m ? 'active' : ''}" data-target-mode="${m}">${TARGET_MODE_LABELS[m]}</button>`
+                 )
+                 .join('')}
+             </div>
+           </div>`;
+
+    const subMetrics =
+      tower.type === 'bagua'
+        ? `${cfg.subtitle} · 覆盖 ${tower.buffedAlliesCount} 塔`
+        : `${cfg.subtitle} · 斩妖 ${tower.kills} · 伤害 ${tower.damageDealt.toLocaleString()}`;
 
     this.inspectorEl.innerHTML = `
       <div class="inspector-header">
         <div class="seal-chip ${tower.type}">${cfg.sealText}</div>
         <div>
           <div class="inspector-title">${cfg.name} <span class="tier-tag">${tierLabel}</span></div>
-          <div class="inspector-sub">${cfg.subtitle} · 斩妖 ${tower.kills}</div>
+          <div class="inspector-sub">${subMetrics}</div>
         </div>
         <button class="icon-close" data-action="close" title="关闭">✕</button>
       </div>
+      ${buffTagHtml}
       <div class="inspector-stats">
-        <div><span>攻击</span><strong>${tower.stats.damage}</strong></div>
-        <div><span>攻速</span><strong>${tower.stats.fireRate.toFixed(2)}/秒</strong></div>
-        ${thirdStatHtml}
-        <div><span>射程</span><strong>${tower.stats.range.toFixed(1)}</strong></div>
+        ${statsGridHtml}
       </div>
+      ${targetModeHtml}
       <div class="inspector-actions">
         <button class="ink-btn primary" data-action="upgrade" ${!canUpgrade ? 'disabled' : ''}>
           ${upgradeActionLabel}
@@ -445,20 +609,7 @@ export class HudController {
           <button class="ink-btn" data-ref="atmosphere" title="切换天时天气">天时·晨</button>
           <button class="ink-btn" data-ref="quality" title="切换高画质 / 流畅模式">高画质</button>
           <button class="ink-btn" data-action="resetCam" title="快捷键 R">重置视角</button>
-          <div class="audio-control" title="拖动调节音效音量，点击切换静音">
-            <button class="ink-btn audio-toggle" data-ref="mute">古韵</button>
-            <input
-              type="range"
-              class="volume-slider"
-              data-ref="volumeSlider"
-              min="0"
-              max="100"
-              step="1"
-              value="85"
-              aria-label="音效音量"
-            />
-            <span class="volume-pct" data-ref="volumePct">85%</span>
-          </div>
+          <button class="ink-btn" data-ref="audioMixerBtn" data-action="toggleAudioMixer" title="独立调节古风背景音乐与战斗音效音量">音律</button>
           <button class="ink-btn" data-action="toggleCodex">图鉴</button>
           <span class="hud-ctrl-sep" aria-hidden="true"></span>
           <button class="ink-btn exit-stage-btn" data-ref="exitBtn" data-action="requestExit" title="退出当前关卡并返回选关首页">退出</button>
@@ -486,9 +637,29 @@ export class HudController {
               </div>
             </div>
           </div>
+          <div class="resume-banner" data-ref="resumeBanner"></div>
           <div class="stage-scroll-row">
             ${stageCardsHtml}
           </div>
+        </div>
+      </div>
+
+      <div class="audio-popover ink-panel" data-ref="audioPopover">
+        <div class="mixer-header">
+          <strong>古韵音律</strong>
+          <button class="icon-close" data-action="toggleAudioMixer" title="关闭">✕</button>
+        </div>
+        <div class="mixer-row">
+          <span class="mixer-label">古风配乐</span>
+          <button class="ink-btn xs" data-ref="bgmMute">开启</button>
+          <input type="range" class="volume-slider" data-ref="bgmSlider" min="0" max="100" step="1" value="45" aria-label="背景音乐音量" />
+          <span class="volume-pct" data-ref="bgmPct">45%</span>
+        </div>
+        <div class="mixer-row">
+          <span class="mixer-label">战斗音效</span>
+          <button class="ink-btn xs" data-ref="mute">开启</button>
+          <input type="range" class="volume-slider" data-ref="volumeSlider" min="0" max="100" step="1" value="85" aria-label="战斗音效音量" />
+          <span class="volume-pct" data-ref="volumePct">85%</span>
         </div>
       </div>
 
@@ -512,7 +683,8 @@ export class HudController {
             <li><b>鼠标滚轮</b>：拉近细观建筑/妖怪，或拉远纵览山河</li>
             <li><b>右键拖拽 / WASD</b>：沿山谷自由平移视角</li>
             <li><b>点击防御塔 + F</b>：聚焦环视该防御塔</li>
-            <li><b>快捷键</b>：1 箭楼 · 2 冰阁 · 3 炮台 · 4 雷坛 · 空格暂停 · R 重置</li>
+            <li><b>快捷键</b>：1 箭楼 · 2 冰阁 · 3 炮台 · 4 雷坛 · 5 符阵 · 6 焚炉 · 空格暂停 · R 重置</li>
+            <li><b>触控手势</b>：单指拖拽旋转视角 · 双指捏合缩放与平移 · 轻点阵位筑塔</li>
           </ul>
         </div>
       </aside>
@@ -520,14 +692,15 @@ export class HudController {
       <section class="tower-inspector ink-panel" data-ref="inspector"></section>
 
       <footer class="hud-bottom">
-        <div class="build-dock ink-panel">
+        <button class="ink-btn mobile-dock-toggle" data-ref="dockToggle" data-action="toggleDock">收起建造栏</button>
+        <div class="build-dock ink-panel" data-ref="buildDock">
           ${buildCardsHtml}
           <button class="ink-btn ghost-cancel" data-ref="cancelBuild" title="取消建塔模式 (Esc)">
             取消选塔
           </button>
         </div>
         <div class="camera-hint">
-          左键拖拽 360° 环视 · 滚轮缩放近观 · 右键 / WASD 平移 · 点击「阵」位筑塔
+          左键/单指 360° 环视 · 滚轮/双指缩放平移 · 点击「阵」位筑塔 · 1-6 切塔
         </div>
       </footer>
 
@@ -548,6 +721,7 @@ export class HudController {
           <div class="end-seal">印</div>
           <h2 data-ref="modalTitle">关隘失守</h2>
           <p data-ref="modalBody"></p>
+          <div class="end-recap" data-ref="modalRecap"></div>
           <div class="end-actions">
             <button class="ink-btn" data-action="exitToFrontPage">返回选关</button>
             <button class="ink-btn seal-btn lg" data-action="restart">再守此关</button>
@@ -578,17 +752,27 @@ export class HudController {
     this.exitBtn = this.q('[data-ref="exitBtn"]') as HTMLButtonElement;
     this.stageSelectBackdropEl = this.q('[data-ref="stageSelectBackdrop"]');
     this.stageDiffHintEl = this.q('[data-ref="stageDiffHint"]');
+    this.resumeBannerEl = this.q('[data-ref="resumeBanner"]');
     this.exitConfirmBackdropEl = this.q('[data-ref="exitConfirmBackdrop"]');
     this.atmosphereBtn = this.q('[data-ref="atmosphere"]') as HTMLButtonElement;
     this.qualityBtn = this.q('[data-ref="quality"]') as HTMLButtonElement;
+    this.audioMixerBtn = this.q('[data-ref="audioMixerBtn"]') as HTMLButtonElement;
+    this.audioPopoverEl = this.q('[data-ref="audioPopover"]');
     this.muteBtn = this.q('[data-ref="mute"]') as HTMLButtonElement;
     this.volumeSliderEl = this.q('[data-ref="volumeSlider"]') as HTMLInputElement;
     this.volumeValueEl = this.q('[data-ref="volumePct"]');
+    this.bgmMuteBtn = this.q('[data-ref="bgmMute"]') as HTMLButtonElement;
+    this.bgmSliderEl = this.q('[data-ref="bgmSlider"]') as HTMLInputElement;
+    this.bgmValueEl = this.q('[data-ref="bgmPct"]');
+    this.buildDockEl = this.q('[data-ref="buildDock"]');
+    this.dockToggleBtn = this.q('[data-ref="dockToggle"]') as HTMLButtonElement;
     this.buildButtons = {
       archer: this.q('[data-ref="build-archer"]') as HTMLButtonElement,
       frost: this.q('[data-ref="build-frost"]') as HTMLButtonElement,
       cannon: this.q('[data-ref="build-cannon"]') as HTMLButtonElement,
       lightning: this.q('[data-ref="build-lightning"]') as HTMLButtonElement,
+      bagua: this.q('[data-ref="build-bagua"]') as HTMLButtonElement,
+      furnace: this.q('[data-ref="build-furnace"]') as HTMLButtonElement,
     };
     this.cancelBuildBtn = this.q(
       '[data-ref="cancelBuild"]'
@@ -599,6 +783,7 @@ export class HudController {
     this.modalEl = this.q('[data-ref="modal"]');
     this.modalTitleEl = this.q('[data-ref="modalTitle"]');
     this.modalBodyEl = this.q('[data-ref="modalBody"]');
+    this.modalRecapEl = this.q('[data-ref="modalRecap"]');
 
     // Event listeners
     this.startWaveBtn.addEventListener('click', () =>
@@ -619,6 +804,11 @@ export class HudController {
     this.volumeSliderEl.addEventListener('input', () => {
       const pct = Number(this.volumeSliderEl.value);
       this.engine?.setVolume(pct / 100);
+    });
+    this.bgmMuteBtn.addEventListener('click', () => this.engine?.toggleBgmMute());
+    this.bgmSliderEl.addEventListener('input', () => {
+      const pct = Number(this.bgmSliderEl.value);
+      this.engine?.setBgmVolume(pct / 100);
     });
 
     for (const type of TOWER_ORDER) {
@@ -656,6 +846,16 @@ export class HudController {
         return;
       }
 
+      const modeTarget = (e.target as HTMLElement).closest(
+        '[data-target-mode]'
+      ) as HTMLElement | null;
+      if (modeTarget && modeTarget.dataset.targetMode) {
+        this.engine?.setSelectedTowerTargetMode(
+          modeTarget.dataset.targetMode as TargetMode
+        );
+        return;
+      }
+
       const target = (e.target as HTMLElement).closest(
         '[data-action]'
       ) as HTMLElement | null;
@@ -663,6 +863,23 @@ export class HudController {
       const action = target.dataset.action;
       if (action === 'resetCam') {
         this.engine?.resetCamera();
+      } else if (action === 'resumeSave') {
+        if (this.engine?.resumeSavedRun()) {
+          this.setStageSelectVisible(false);
+        }
+      } else if (action === 'clearSave') {
+        this.engine?.clearSavedRun();
+        this.showNotice('已清除断点存档', 'info');
+      } else if (action === 'toggleAudioMixer') {
+        this.showAudioMixer = !this.showAudioMixer;
+        this.audioPopoverEl.classList.toggle('visible', this.showAudioMixer);
+        this.audioMixerBtn.classList.toggle('active', this.showAudioMixer);
+      } else if (action === 'toggleDock') {
+        this.dockCollapsed = !this.dockCollapsed;
+        this.buildDockEl.classList.toggle('collapsed', this.dockCollapsed);
+        this.dockToggleBtn.textContent = this.dockCollapsed
+          ? '展开建造栏'
+          : '收起建造栏';
       } else if (action === 'requestExit') {
         this.requestExitToFrontPage();
       } else if (action === 'cancelExit') {

@@ -90,7 +90,7 @@ export class InkEffectsManager {
 
   spawnMuzzleFlash(
     pos: THREE.Vector3,
-    kind: 'arrow' | 'cannon' | 'frost' | 'lightning',
+    kind: 'arrow' | 'cannon' | 'frost' | 'lightning' | 'fire',
     level = 1
   ): void {
     if (kind === 'arrow') {
@@ -105,6 +105,11 @@ export class InkEffectsManager {
     }
     if (kind === 'lightning') {
       this.spawnBurst(pos, 6 + Math.min(level * 2, 6), 0xffe07d, 3.0, 0.26, 0.58);
+      return;
+    }
+    if (kind === 'fire') {
+      this.spawnBurst(pos, 6 + Math.min(level, 5), 0xff6e28, 2.6, 0.32, 0.62);
+      this.spawnBurst(pos, 4, 0xffd066, 2.0, 0.26, 0.48);
       return;
     }
     const power = 1 + Math.min(level - 1, 5) * 0.16;
@@ -307,6 +312,43 @@ export class InkEffectsManager {
       maxLife: 0.55,
       maxRadius: radius * 1.12,
     });
+  }
+
+  spawnFireBurst(pos: THREE.Vector3, radius: number, level = 1): void {
+    const boost = 1 + Math.min(level - 1, 4) * 0.14;
+    this.spawnBurst(pos, Math.round(10 * boost), 0xff5a22, 3.6 * boost, 0.5, 0.92 * boost);
+    this.spawnBurst(pos, Math.round(6 * boost), 0xffc652, 2.8 * boost, 0.42, 0.72 * boost);
+    this.spawnBurst(pos, 5, INK_PALETTE.inkDeep, 2.2, 0.56, 0.85 * boost);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xff6b26,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+    });
+    const ring = new THREE.Mesh(this.ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(pos.x, Math.max(0.16, pos.y + 0.08), pos.z);
+    ring.scale.setScalar(0.2);
+    this.group.add(ring);
+
+    this.rings.push({
+      mesh: ring,
+      life: 0,
+      maxLife: 0.46,
+      maxRadius: radius,
+    });
+  }
+
+  spawnBurnEmber(pos: THREE.Vector3, isHeavy = false): void {
+    this.spawnBurst(
+      pos,
+      isHeavy ? 3 : 2,
+      Math.random() > 0.4 ? 0xff6a24 : 0xffcc55,
+      1.8,
+      0.34,
+      isHeavy ? 0.62 : 0.44
+    );
   }
 
   spawnShockCrackle(pos: THREE.Vector3, isPrimary = false): void {
@@ -729,6 +771,51 @@ export function createFrostShardMesh(scale = 1.0, level = 1): THREE.Group {
       new THREE.MeshBasicMaterial({ color: 0xe6fffc })
     );
     g.add(ring);
+  }
+
+  g.scale.setScalar(scale);
+  return g;
+}
+
+/**
+ * Creates a blazing cinnabar-ink fire orb projectile (业火弹) for the Hellfire Furnace.
+ */
+export function createFireOrbMesh(scale = 1.0, level = 1): THREE.Group {
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.2, 9, 9),
+    new THREE.MeshBasicMaterial({ color: 0xffdc70 })
+  );
+  g.add(core);
+
+  const flameShell = new THREE.Mesh(
+    new THREE.DodecahedronGeometry(0.3, 0),
+    new THREE.MeshBasicMaterial({
+      color: 0xff5a20,
+      transparent: true,
+      opacity: 0.82,
+    })
+  );
+  g.add(flameShell);
+
+  const inkTail = new THREE.Mesh(
+    new THREE.ConeGeometry(0.2, 0.56, 6),
+    new THREE.MeshBasicMaterial({
+      color: INK_PALETTE.inkDeep,
+      transparent: true,
+      opacity: 0.55,
+    })
+  );
+  inkTail.rotation.x = -Math.PI / 2;
+  inkTail.position.z = -0.34;
+  g.add(inkTail);
+
+  if (level >= 2) {
+    const emberRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32, 0.032, 5, 14),
+      new THREE.MeshBasicMaterial({ color: 0xffb840 })
+    );
+    g.add(emberRing);
   }
 
   g.scale.setScalar(scale);

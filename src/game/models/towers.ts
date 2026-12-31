@@ -81,7 +81,8 @@ export function createBuildPadMesh(padId: string): {
 
 /**
  * Factory for ancient Chinese 3D towers:
- * 'archer' (飞檐箭楼), 'frost' (寒玉冰阁), 'cannon' (霹雳炮台), 'lightning' (九霄雷坛).
+ * 'archer' (飞檐箭楼), 'frost' (寒玉冰阁), 'cannon' (霹雳炮台),
+ * 'lightning' (九霄雷坛), 'bagua' (八卦符阵), 'furnace' (业火焚炉).
  */
 export function createTowerVisual(
   type: TowerType,
@@ -94,7 +95,11 @@ export function createTowerVisual(
         ? buildFrostPavilion()
         : type === 'cannon'
           ? buildThunderCannonTower()
-          : buildLightningAltar();
+          : type === 'lightning'
+            ? buildLightningAltar()
+            : type === 'bagua'
+              ? buildBaguaAuraTower()
+              : buildHellfireFurnaceTower();
 
   if (isGhost) {
     visual.root.traverse((obj) => {
@@ -105,12 +110,17 @@ export function createTowerVisual(
         }
         obj.castShadow = false;
         obj.receiveShadow = false;
-        const m = (obj.material as THREE.Material).clone();
-        if ('transparent' in m) {
-          (m as THREE.MeshToonMaterial).transparent = true;
-          (m as THREE.MeshToonMaterial).opacity = 0.52;
-        }
-        obj.material = m;
+        const makeGhostMat = (mat: THREE.Material): THREE.Material => {
+          const m = mat.clone();
+          if ('transparent' in m) {
+            (m as THREE.MeshToonMaterial).transparent = true;
+            (m as THREE.MeshToonMaterial).opacity = 0.52;
+          }
+          return m;
+        };
+        obj.material = Array.isArray(obj.material)
+          ? obj.material.map(makeGhostMat)
+          : makeGhostMat(obj.material);
       }
     });
   }
@@ -937,6 +947,430 @@ function buildLightningAltar(): TowerVisual {
     turretHead,
     recoilPart,
     muzzleLocalPos: new THREE.Vector3(0, 4.35, 0),
+    levelDecorGroup,
+    setLevel,
+    updateIdle,
+  };
+}
+
+let sharedBaguaTex: THREE.CanvasTexture | null = null;
+function getBaguaDiscTexture(): THREE.CanvasTexture {
+  if (sharedBaguaTex) return sharedBaguaTex;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  // Warm parchment-gold Bagua bronze disc
+  ctx.fillStyle = '#e7d7b4';
+  ctx.beginPath();
+  ctx.arc(c, c, 122, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#24272b';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  // Outer trigram ticks (八卦爻线)
+  for (let i = 0; i < 8; i++) {
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.rotate((i * Math.PI) / 4);
+    ctx.fillStyle = '#2b2e33';
+    for (let row = 0; row < 3; row++) {
+      const y = -104 + row * 11;
+      const broken = ((i >> row) & 1) === 1;
+      if (broken) {
+        ctx.fillRect(-16, y, 13, 5);
+        ctx.fillRect(3, y, 13, 5);
+      } else {
+        ctx.fillRect(-16, y, 32, 5);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Inner Taiji Yin-Yang symbol
+  const r = 56;
+  ctx.beginPath();
+  ctx.arc(c, c, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#f6eedb';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c, c, r, -Math.PI / 2, Math.PI / 2);
+  ctx.fillStyle = '#212529';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c, c - r / 2, r / 2, 0, Math.PI * 2);
+  ctx.fillStyle = '#212529';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c, c + r / 2, r / 2, 0, Math.PI * 2);
+  ctx.fillStyle = '#f6eedb';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c, c - r / 2, 9, 0, Math.PI * 2);
+  ctx.fillStyle = '#f6eedb';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c, c + r / 2, 9, 0, Math.PI * 2);
+  ctx.fillStyle = '#212529';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c, c, r, 0, Math.PI * 2);
+  ctx.strokeStyle = '#b48735';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  sharedBaguaTex = new THREE.CanvasTexture(canvas);
+  sharedBaguaTex.colorSpace = THREE.SRGBColorSpace;
+  return sharedBaguaTex;
+}
+
+/**
+ * 八卦符阵台 (Taoist Bagua Aura Altar — empowers nearby towers with damage, fire rate & range)
+ */
+function buildBaguaAuraTower(): TowerVisual {
+  const root = new THREE.Group();
+  const stoneMat = createInkToonMaterial(0xcbd1c7);
+  const celadonMat = createInkToonMaterial(0x527d73);
+  const goldMat = createInkToonMaterial(INK_PALETTE.ochreGold);
+  const paperMat = createInkToonMaterial(0xf2d99a);
+  const cinnabarMat = createInkToonMaterial(INK_PALETTE.cinnabar);
+
+  // Two-tier octagonal stone Bagua dais
+  const tier1 = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.26, 1.42, 0.72, 8),
+    stoneMat
+  );
+  tier1.position.y = 0.56;
+  tier1.castShadow = true;
+  tier1.receiveShadow = true;
+  addInkOutline(tier1, 1.04);
+  root.add(tier1);
+
+  const tier2 = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.92, 1.12, 0.62, 8),
+    celadonMat
+  );
+  tier2.position.y = 1.22;
+  tier2.castShadow = true;
+  addInkOutline(tier2, 1.05);
+  root.add(tier2);
+
+  // Eight tiny gilded Bagua corner bollards around the terrace
+  for (let i = 0; i < 8; i++) {
+    const ang = (i * Math.PI) / 4;
+    const post = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.08, 0.42, 6),
+      goldMat
+    );
+    post.position.set(Math.cos(ang) * 1.1, 1.12, Math.sin(ang) * 1.1);
+    root.add(post);
+  }
+
+  // Central bronze lotus pedestal
+  const stem = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.36, 1.35, 8),
+    createInkToonMaterial(0x3a4743)
+  );
+  stem.position.y = 2.18;
+  stem.castShadow = true;
+  addInkOutline(stem, 1.06);
+  root.add(stem);
+
+  // Levitating rotating Taiji / Bagua compass assembly
+  const turretHead = new THREE.Group();
+  turretHead.position.y = 3.15;
+  root.add(turretHead);
+
+  const recoilPart = new THREE.Group();
+  turretHead.add(recoilPart);
+
+  const baguaDisc = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.98, 0.98, 0.1, 24),
+    [
+      goldMat,
+      new THREE.MeshBasicMaterial({ map: getBaguaDiscTexture() }),
+      new THREE.MeshBasicMaterial({ map: getBaguaDiscTexture() }),
+    ]
+  );
+  baguaDisc.rotation.x = 0.22;
+  recoilPart.add(baguaDisc);
+
+  const goldHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(1.16, 0.05, 6, 28),
+    goldMat
+  );
+  goldHalo.rotation.x = Math.PI / 2 + 0.22;
+  recoilPart.add(goldHalo);
+
+  // Four orbiting Taoist yellow-cinnabar talisman papers (飘动符纸)
+  const talismanOrbit = new THREE.Group();
+  talismanOrbit.position.y = 2.75;
+  root.add(talismanOrbit);
+  const talismans: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) / 2;
+    const talisman = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.54, 0.03),
+      i % 2 === 0 ? paperMat : cinnabarMat
+    );
+    talisman.position.set(Math.cos(ang) * 1.15, 0, Math.sin(ang) * 1.15);
+    talisman.rotation.y = -ang + Math.PI / 2;
+    addInkOutline(talisman, 1.08);
+    talismanOrbit.add(talisman);
+    talismans.push(talisman);
+  }
+
+  // Soft pulsing golden aura ring on the ground
+  const auraRingMat = new THREE.MeshBasicMaterial({
+    color: INK_PALETTE.ochreGold,
+    transparent: true,
+    opacity: 0.34,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const auraRing = new THREE.Mesh(
+    new THREE.RingGeometry(1.52, 1.72, 32),
+    auraRingMat
+  );
+  auraRing.rotation.x = -Math.PI / 2;
+  auraRing.position.y = 0.28;
+  root.add(auraRing);
+
+  const levelDecorGroup = new THREE.Group();
+  root.add(levelDecorGroup);
+
+  let currentLevel = 1;
+  const setLevel = (level: number) => {
+    currentLevel = level;
+    levelDecorGroup.clear();
+    if (level >= 2) {
+      const outerHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(1.36, 0.042, 6, 28),
+        new THREE.MeshBasicMaterial({ color: 0x62c4b4 })
+      );
+      outerHalo.rotation.x = Math.PI / 2;
+      outerHalo.position.y = 2.42;
+      levelDecorGroup.add(outerHalo);
+    }
+    if (level >= 3) {
+      const crownPearl = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.24, 0),
+        new THREE.MeshBasicMaterial({ color: 0xfff0aa })
+      );
+      crownPearl.position.y = 4.22;
+      levelDecorGroup.add(crownPearl);
+    }
+    if (level >= 4) {
+      const ascRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.86, 0.04, 6, 24),
+        new THREE.MeshBasicMaterial({
+          color: level >= 6 ? INK_PALETTE.cinnabarBright : INK_PALETTE.ochreGold,
+        })
+      );
+      ascRing.rotation.x = Math.PI / 2;
+      ascRing.position.y = 4.08;
+      levelDecorGroup.add(ascRing);
+    }
+  };
+
+  const updateIdle = (time: number) => {
+    const speed = 1 + (currentLevel - 1) * 0.16;
+    baguaDisc.rotation.y = time * 1.15 * speed;
+    goldHalo.rotation.z = -time * 1.45 * speed;
+    turretHead.position.y = 3.15 + Math.sin(time * 2.2) * 0.12;
+    talismanOrbit.rotation.y = -time * 0.9 * speed;
+    talismans.forEach((t, idx) => {
+      t.position.y = Math.sin(time * 3.1 + idx * 1.57) * 0.22;
+      t.rotation.z = Math.sin(time * 2.4 + idx) * 0.16;
+    });
+    const pulse = 0.5 + 0.5 * Math.sin(time * 2.8);
+    auraRing.scale.setScalar(0.98 + pulse * 0.12);
+    auraRingMat.opacity = 0.22 + pulse * 0.22;
+  };
+
+  return {
+    root,
+    turretHead,
+    recoilPart,
+    muzzleLocalPos: new THREE.Vector3(0, 3.3, 0),
+    levelDecorGroup,
+    setLevel,
+    updateIdle,
+  };
+}
+
+/**
+ * 业火焚炉 (Ancient Bronze Taotie Hellfire Cauldron — AoE burning + % max-HP damage)
+ */
+function buildHellfireFurnaceTower(): TowerVisual {
+  const root = new THREE.Group();
+  const basaltMat = createInkToonMaterial(0x404449);
+  const bronzeMat = createInkToonMaterial(0x4c4239);
+  const goldMat = createInkToonMaterial(INK_PALETTE.ochreGold);
+  const emberMat = new THREE.MeshBasicMaterial({ color: 0xff6228 });
+  const coreFlameMat = new THREE.MeshBasicMaterial({ color: 0xffc652 });
+
+  // Heavy octagonal dark basalt hearth base
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.18, 1.38, 0.85, 8),
+    basaltMat
+  );
+  base.position.y = 0.62;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  addInkOutline(base, 1.04);
+  root.add(base);
+
+  // Three sturdy bronze Ding cauldron legs (青铜三足鼎脚)
+  for (let i = 0; i < 3; i++) {
+    const ang = (i * Math.PI * 2) / 3 + Math.PI / 6;
+    const leg = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.14, 1.05, 7),
+      bronzeMat
+    );
+    leg.position.set(Math.cos(ang) * 0.72, 1.36, Math.sin(ang) * 0.72);
+    leg.castShadow = true;
+    addInkOutline(leg, 1.06);
+    root.add(leg);
+  }
+
+  // Main bronze Taotie cauldron belly (饕餮鼎身)
+  const belly = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.06, 0.84, 1.25, 10),
+    bronzeMat
+  );
+  belly.position.y = 2.18;
+  belly.castShadow = true;
+  addInkOutline(belly, 1.04);
+  root.add(belly);
+
+  // Glowing cinnabar ember belt & gold Taotie collar band
+  const emberBelt = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.98, 0.94, 0.24, 10),
+    emberMat
+  );
+  emberBelt.position.y = 2.18;
+  root.add(emberBelt);
+
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(1.02, 0.12, 7, 16),
+    goldMat
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 2.82;
+  addInkOutline(rim, 1.05);
+  root.add(rim);
+
+  // Twin upright bronze Ding handles (双鼎耳)
+  for (const sx of [-1.06, 1.06]) {
+    const ear = new THREE.Mesh(
+      new THREE.TorusGeometry(0.26, 0.07, 6, 12, Math.PI),
+      goldMat
+    );
+    ear.position.set(sx, 2.94, 0);
+    ear.rotation.y = Math.PI / 2;
+    addInkOutline(ear, 1.08);
+    root.add(ear);
+  }
+
+  // Blazing fire core inside cauldron mouth
+  const innerFlame = new THREE.Mesh(
+    new THREE.ConeGeometry(0.62, 1.15, 7),
+    emberMat
+  );
+  innerFlame.position.y = 3.22;
+  root.add(innerFlame);
+
+  const coreFlame = new THREE.Mesh(
+    new THREE.ConeGeometry(0.36, 0.85, 6),
+    coreFlameMat
+  );
+  coreFlame.position.y = 3.16;
+  root.add(coreFlame);
+
+  // Rotating bronze dragon-mouth fire spout turret
+  const turretHead = new THREE.Group();
+  turretHead.position.y = 2.88;
+  root.add(turretHead);
+
+  const recoilPart = new THREE.Group();
+  turretHead.add(recoilPart);
+
+  const spout = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.34, 1.15, 8),
+    bronzeMat
+  );
+  spout.rotation.x = Math.PI / 2 - 0.25;
+  spout.position.set(0, 0.16, 0.65);
+  addInkOutline(spout, 1.06);
+  recoilPart.add(spout);
+
+  const spoutGlow = new THREE.Mesh(
+    new THREE.SphereGeometry(0.2, 8, 8),
+    coreFlameMat
+  );
+  spoutGlow.position.set(0, 0.29, 1.18);
+  recoilPart.add(spoutGlow);
+
+  const levelDecorGroup = new THREE.Group();
+  root.add(levelDecorGroup);
+
+  let currentLevel = 1;
+  const setLevel = (level: number) => {
+    currentLevel = level;
+    levelDecorGroup.clear();
+    if (level >= 2) {
+      // Corner ember braziers around basalt base
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2 + Math.PI / 4;
+        const brazier = new THREE.Mesh(
+          new THREE.ConeGeometry(0.18, 0.42, 5),
+          emberMat
+        );
+        brazier.position.set(Math.cos(ang) * 1.14, 1.24, Math.sin(ang) * 1.14);
+        levelDecorGroup.add(brazier);
+      }
+    }
+    if (level >= 3) {
+      // Floating gilded fire-lotus ring above cauldron
+      const fireRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.95, 0.055, 6, 22),
+        goldMat
+      );
+      fireRing.rotation.x = Math.PI / 2;
+      fireRing.position.y = 3.68;
+      levelDecorGroup.add(fireRing);
+    }
+    if (level >= 4) {
+      const crownRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.68, 0.045, 6, 20),
+        new THREE.MeshBasicMaterial({ color: 0xff9a38 })
+      );
+      crownRing.rotation.x = Math.PI / 2;
+      crownRing.position.y = 4.12;
+      levelDecorGroup.add(crownRing);
+    }
+  };
+
+  const updateIdle = (time: number, recoilAmount: number) => {
+    const flick = 1 + Math.sin(time * 11) * 0.14 + recoilAmount * 0.4;
+    const lvScale = 1 + Math.min(0.45, (currentLevel - 1) * 0.11);
+    innerFlame.scale.set(lvScale, flick * lvScale, lvScale);
+    innerFlame.rotation.y = time * 2.5;
+    coreFlame.scale.set(lvScale * 0.9, (0.9 + Math.cos(time * 14) * 0.16) * lvScale, lvScale * 0.9);
+    spoutGlow.scale.setScalar(0.85 + Math.sin(time * 9) * 0.18 + recoilAmount * 0.5);
+  };
+
+  return {
+    root,
+    turretHead,
+    recoilPart,
+    muzzleLocalPos: new THREE.Vector3(0, 3.16, 1.18),
     levelDecorGroup,
     setLevel,
     updateIdle,

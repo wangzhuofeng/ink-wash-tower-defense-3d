@@ -1,4 +1,17 @@
-export type TowerType = 'archer' | 'frost' | 'cannon' | 'lightning';
+export type TowerType =
+  | 'archer'
+  | 'frost'
+  | 'cannon'
+  | 'lightning'
+  | 'bagua'
+  | 'furnace';
+
+export type TargetMode =
+  | 'first'
+  | 'strongest'
+  | 'weakest'
+  | 'closest'
+  | 'smart_frost';
 
 export type EnemyType = 'fox' | 'soldier' | 'golem';
 
@@ -43,6 +56,12 @@ export interface TowerLevelStats {
   slowDuration?: number; // seconds of chill slow
   chainCount?: number; // number of chained targets per strike (lightning tower)
   chainRange?: number; // max jump radius between chained targets
+  auraDamageBonus?: number; // fractional attack damage boost to nearby towers (bagua altar)
+  auraRateBonus?: number; // fractional fire-rate boost to nearby towers (bagua altar)
+  auraRangeBonus?: number; // fractional range boost to nearby towers (bagua altar)
+  burnDps?: number; // flat burning damage per second (hellfire furnace)
+  burnPercentHp?: number; // max-HP fractional damage per second (e.g. 0.02 = 2%/s)
+  burnDuration?: number; // seconds of burn DoT
 }
 
 export interface TowerConfig {
@@ -195,6 +214,32 @@ export const TOWER_CONFIGS: Record<TowerType, TowerConfig> = {
       { damage: 58, range: 10.2, fireRate: 1.02, splashRadius: 0, upgradeCost: 305, projectileCount: 1, projectileScale: 1.5, chainCount: 4, chainRange: 5.2 },
     ],
   },
+  bagua: {
+    type: 'bagua',
+    name: '八卦符阵',
+    subtitle: '太极台 · 光环增幅',
+    sealText: '卦',
+    cost: 95,
+    description: '八角青石太极阵台，悬浮旋转八卦金盘与符纸。不直接攻敌，为阵域内所有友方古塔加持攻击力、攻速与射程光环。',
+    levels: [
+      { damage: 0, range: 7.4, fireRate: 0, splashRadius: 0, upgradeCost: 105, projectileCount: 0, projectileScale: 1.0, auraDamageBonus: 0.2, auraRateBonus: 0.16, auraRangeBonus: 0.08 },
+      { damage: 0, range: 8.4, fireRate: 0, splashRadius: 0, upgradeCost: 170, projectileCount: 0, projectileScale: 1.0, auraDamageBonus: 0.28, auraRateBonus: 0.24, auraRangeBonus: 0.12 },
+      { damage: 0, range: 9.4, fireRate: 0, splashRadius: 0, upgradeCost: 265, projectileCount: 0, projectileScale: 1.0, auraDamageBonus: 0.36, auraRateBonus: 0.32, auraRangeBonus: 0.16 },
+    ],
+  },
+  furnace: {
+    type: 'furnace',
+    name: '业火焚炉',
+    subtitle: '饕餮鼎 · 灼烧百分比',
+    sealText: '火',
+    cost: 100,
+    description: '青铜饕餮三足古鼎，喷吐朱砂墨焰范围灼烧妖魔，附带最大气血百分比持续灼伤，专克无尽高波次玄铁巨妖。',
+    levels: [
+      { damage: 22, range: 8.2, fireRate: 0.72, splashRadius: 2.3, upgradeCost: 110, projectileCount: 1, projectileScale: 1.0, burnDps: 14, burnPercentHp: 0.018, burnDuration: 3.5 },
+      { damage: 30, range: 8.9, fireRate: 0.82, splashRadius: 2.65, upgradeCost: 175, projectileCount: 1, projectileScale: 1.2, burnDps: 22, burnPercentHp: 0.024, burnDuration: 4.0 },
+      { damage: 40, range: 9.6, fireRate: 0.92, splashRadius: 3.0, upgradeCost: 275, projectileCount: 1, projectileScale: 1.4, burnDps: 32, burnPercentHp: 0.03, burnDuration: 4.5 },
+    ],
+  },
 };
 
 export const ENEMY_CONFIGS: Record<EnemyType, EnemyConfig> = {
@@ -260,15 +305,72 @@ export const BUILD_PADS: BuildPadDef[] = [
   { id: 'pad-10', x: 17.0, z: -2.5 },
 ];
 
+export interface TowerAuraBuff {
+  damageBonus: number;
+  rateBonus: number;
+  rangeBonus: number;
+}
+
 export interface TowerSnapshot {
   id: string;
   padId: string;
   type: TowerType;
   level: number; // 1..∞
   stats: TowerLevelStats;
+  auraBuff: TowerAuraBuff;
+  buffedAlliesCount: number; // for bagua aura altar
+  targetMode: TargetMode;
   totalInvested: number;
   sellValue: number;
   kills: number;
+  damageDealt: number;
+}
+
+export interface SavedTowerRecord {
+  padId: string;
+  type: TowerType;
+  level: number;
+  totalInvested: number;
+  kills: number;
+  damageDealt: number;
+  targetMode: TargetMode;
+}
+
+export interface SavedRunState {
+  version: 1;
+  mapId: MapId;
+  difficulty: DifficultyId;
+  gold: number;
+  lives: number;
+  waveNumber: number;
+  wavesCleared: number;
+  kills: number;
+  totalDamageDealt: number;
+  damageByType: Partial<Record<TowerType, number>>;
+  towers: SavedTowerRecord[];
+  savedAt: number;
+}
+
+export interface LeaderboardEntry {
+  mapId: MapId;
+  difficulty: DifficultyId;
+  wavesCleared: number;
+  kills: number;
+  totalDamage: number;
+  mvpName: string;
+  timestamp: number;
+}
+
+export interface BattleRecap {
+  totalDamage: number;
+  damageByType: Array<{ type: TowerType; damage: number; share: number }>;
+  mvp: {
+    type: TowerType;
+    level: number;
+    kills: number;
+    damageDealt: number;
+  } | null;
+  leaderboard: LeaderboardEntry[];
 }
 
 export interface GameSnapshot {
@@ -289,11 +391,21 @@ export interface GameSnapshot {
   selectedBuildType: TowerType | null;
   selectedTower: TowerSnapshot | null;
   muted: boolean;
-  volume: number; // 0..1 effective output gain
+  volume: number; // 0..1 SFX volume
+  bgmMuted: boolean;
+  bgmVolume: number; // 0..1 BGM volume
   kills: number;
   atmosphereMode: AtmosphereMode;
   activeAtmosphere: AtmosphereId;
   quality: GraphicsQuality;
   mapId: MapId;
   difficulty: DifficultyId;
+  savedRunSummary: {
+    mapId: MapId;
+    difficulty: DifficultyId;
+    waveNumber: number;
+    towerCount: number;
+    gold: number;
+  } | null;
+  recap: BattleRecap | null;
 }

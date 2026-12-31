@@ -17,6 +17,7 @@ export interface EnemyVisual {
   setBleeding: (bleeding: boolean) => void;
   setChilled: (chilled: boolean) => void;
   setShocked: (intensity: number) => void;
+  setBurning: (burning: boolean) => void;
 }
 
 interface BleedDropState {
@@ -145,8 +146,31 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
   }
   root.add(chillGroup);
 
+  // Flickering cinnabar-amber hellfire tongues wrapped around torso when burning
+  const burnGroup = new THREE.Group();
+  burnGroup.visible = false;
+  const burnFlames: Array<{ mesh: THREE.Mesh; phase: number; baseY: number }> = [];
+  const burnR = type === 'golem' ? 0.62 : type === 'soldier' ? 0.42 : 0.38;
+  const burnY = type === 'golem' ? 1.1 : type === 'soldier' ? 0.78 : 0.48;
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) / 2 + 0.4;
+    const fMesh = new THREE.Mesh(
+      new THREE.ConeGeometry(burnR * 0.36, burnR * 1.15, 5),
+      new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xff5a22 : 0xffbe42,
+        transparent: true,
+        opacity: 0.88,
+      })
+    );
+    fMesh.position.set(Math.cos(ang) * burnR * 0.78, burnY, Math.sin(ang) * burnR * 0.78);
+    burnGroup.add(fMesh);
+    burnFlames.push({ mesh: fMesh, phase: i * 1.65, baseY: burnY });
+  }
+  bodyGroup.add(burnGroup);
+
   let isBleeding = false;
   let isChilled = false;
+  let isBurning = false;
   let shockIntensity = 0;
 
   const setHpRatio = (ratio: number) => {
@@ -174,12 +198,25 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
     shockOverlay.group.visible = shockIntensity > 0.01;
   };
 
+  const setBurning = (burning: boolean) => {
+    isBurning = burning;
+    burnGroup.visible = burning;
+  };
+
   const wrappedAnimate = (time: number, walkCycle: number) => {
     bodyGroup.rotation.set(0, 0, 0);
     bodyGroup.position.x = 0;
     animateFn(time, walkCycle);
     if (isChilled) {
       chillGroup.rotation.y = time * 1.6;
+    }
+    if (isBurning) {
+      burnGroup.rotation.y = -time * 2.4;
+      for (const bf of burnFlames) {
+        const flick = 0.82 + 0.35 * Math.sin(time * 14 + bf.phase);
+        bf.mesh.scale.set(0.9, flick, 0.9);
+        bf.mesh.position.y = bf.baseY + Math.sin(time * 11 + bf.phase) * 0.09;
+      }
     }
     if (shockIntensity > 0.01) {
       // Crisp electric micro-tremor & high-frequency crackling arcs wrapped around body
@@ -223,6 +260,7 @@ export function createEnemyVisual(type: EnemyType): EnemyVisual {
     setBleeding,
     setChilled,
     setShocked,
+    setBurning,
   };
 }
 

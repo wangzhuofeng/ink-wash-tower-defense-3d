@@ -288,6 +288,42 @@ export function getTowerLevelStats(
     };
   }
 
+  if (type === 'bagua') {
+    // Uncapped smooth aura growth: every refinement increases range, damage boost, rate boost & range boost
+    return {
+      damage: 0,
+      range: Number((lv3.range + extra * 0.7).toFixed(2)),
+      fireRate: 0,
+      splashRadius: 0,
+      upgradeCost: Math.round(lv3.upgradeCost * Math.pow(1.64, extra)),
+      projectileCount: 0,
+      projectileScale: 1.0,
+      auraDamageBonus: Number(((lv3.auraDamageBonus ?? 0.36) + extra * 0.07).toFixed(3)),
+      auraRateBonus: Number(((lv3.auraRateBonus ?? 0.32) + extra * 0.06).toFixed(3)),
+      auraRangeBonus: Number(((lv3.auraRangeBonus ?? 0.16) + extra * 0.03).toFixed(3)),
+    };
+  }
+
+  if (type === 'furnace') {
+    // Endless hellfire furnace: scales direct impact, flat burn DPS, and max-HP% burn (asymptotic cap < 12%/s)
+    const basePct = lv3.burnPercentHp ?? 0.03;
+    const burnPercentHp = Number(
+      (0.11 - (0.11 - basePct) * Math.pow(0.9, extra)).toFixed(4)
+    );
+    return {
+      damage: Math.round(lv3.damage * Math.pow(1.24, extra)),
+      range: Number((lv3.range + extra * 0.58).toFixed(2)),
+      fireRate: Number((lv3.fireRate + extra * 0.08).toFixed(2)),
+      splashRadius: Number((lv3.splashRadius + extra * 0.34).toFixed(2)),
+      upgradeCost: Math.round(lv3.upgradeCost * Math.pow(1.64, extra)),
+      projectileCount: 1,
+      projectileScale: Number((1.4 + Math.log1p(extra) * 0.24).toFixed(2)),
+      burnDps: Math.round((lv3.burnDps ?? 32) * Math.pow(1.28, extra)),
+      burnPercentHp,
+      burnDuration: Number(((lv3.burnDuration ?? 4.5) + extra * 0.3).toFixed(2)),
+    };
+  }
+
   return {
     damage: Math.round(lv3.damage * Math.pow(1.25, extra)),
     range: Number((lv3.range + extra * 0.55).toFixed(2)),

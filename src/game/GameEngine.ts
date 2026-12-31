@@ -13,6 +13,7 @@ import {
   InkEffectsManager,
   createArrowProjectileMesh,
   createCannonBallMesh,
+  createFireOrbMesh,
   createFrostShardMesh,
 } from './effects';
 import { INK_PALETTE } from './inkMaterials';
@@ -32,6 +33,7 @@ import {
 import {
   AtmosphereId,
   AtmosphereMode,
+  BattleRecap,
   DIFFICULTY_CONFIGS,
   DifficultyId,
   ENEMY_CONFIGS,
@@ -41,9 +43,13 @@ import {
   GameSpeed,
   GraphicsQuality,
   INITIAL_LIVES,
+  LeaderboardEntry,
   MapId,
+  SavedRunState,
   ScrollBannerEvent,
   TOWER_CONFIGS,
+  TargetMode,
+  TowerAuraBuff,
   TowerLevelStats,
   TowerSnapshot,
   TowerType,
@@ -69,9 +75,11 @@ interface TowerEntity {
   id: string;
   pad: BuildPadRuntime;
   type: TowerType;
-  level: number; // 1..3
+  level: number; // 1..∞
   totalInvested: number;
   kills: number;
+  damageDealt: number;
+  targetMode: TargetMode;
   cooldown: number;
   recoilAmount: number;
   visual: TowerVisual;
@@ -97,6 +105,11 @@ interface EnemyEntity {
   bleedDripTimer: number;
   chillTimer: number;
   chillFactor: number;
+  burnTimer: number;
+  burnDps: number;
+  burnPercentHp: number;
+  burnEmberTimer: number;
+  burnSourceTower: TowerEntity | null;
   shockTimer: number;
   shockDuration: number;
   shockStrength: number;
@@ -107,7 +120,7 @@ interface EnemyEntity {
 }
 
 interface ProjectileEntity {
-  kind: 'arrow' | 'cannon' | 'frost';
+  kind: 'arrow' | 'cannon' | 'frost' | 'fire';
   mesh: THREE.Group;
   sourceTower: TowerEntity;
   level: number;
@@ -120,6 +133,9 @@ interface ProjectileEntity {
   splashRadius: number;
   slowFactor: number;
   slowDuration: number;
+  burnDps: number;
+  burnPercentHp: number;
+  burnDuration: number;
   elapsed: number;
   duration: number;
   arcHeight: number;
@@ -142,6 +158,16 @@ const DEFAULT_CAM_TARGET = new THREE.Vector3(0.5, 0.5, -1.0);
 const BLEED_HP_THRESHOLD = 1 / 3;
 const BLEED_SPEED_MULTIPLIER = 0.65; // 35% movement slowdown while bleeding
 const BLEED_DPS_RATIO = 0.025; // 2.5% maxHp/sec gentle bleeding damage
+const AUTOSAVE_STORAGE_KEY = 'ink_td_autosave_v1';
+const LEADERBOARD_STORAGE_KEY = 'ink_td_leaderboard_v1';
+const ALL_TOWER_TYPES: readonly TowerType[] = [
+  'archer',
+  'frost',
+  'cannon',
+  'lightning',
+  'bagua',
+  'furnace',
+];
 
 export class GameEngine {
   private readonly canvas: HTMLCanvasElement;
@@ -206,6 +232,17 @@ export class GameEngine {
   private paused = false;
   private status: 'ready' | 'playing' | 'defeat' = 'ready';
   private kills = 0;
+  private totalDamageDealt = 0;
+  private damageByType: Record<TowerType, number> = {
+    archer: 0,
+    frost: 0,
+    cannon: 0,
+    lightning: 0,
+    bagua: 0,
+    furnace: 0,
+  };
+  private lastRecap: BattleRecap | null = null;
+  private savedRun: SavedRunState | null = null;
 
   private selectedBuildType: TowerType | null = 'archer';
   private selectedTower: TowerEntity | null = null;
@@ -217,11 +254,14 @@ export class GameEngine {
   private lastFrameTime = performance.now();
   private rafId = 0;
 
-  // Pointer drag distinction & WYSIWYG click-lock so hovered ghost tower always confirms cleanly
+  // Pointer drag distinction, multi-touch gesture guard & WYSIWYG click-lock
+  private readonly activePointers = new Set<number>();
+  private hadMultiTouchGesture = false;
   private pointerDownPos: {
     x: number;
     y: number;
     button: number;
+    pointerType: string;
     hoveredEmptyPad: BuildPadRuntime | null;
   } | null = null;
 
@@ -277,6 +317,10 @@ export class GameEngine {
     this.controls.rotateSpeed = 0.85;
     this.controls.panSpeed = 0.9;
     this.controls.zoomSpeed = 1.05;
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
     this.controls.update();
 
     // Cancel camera tween if user starts dragging manually
@@ -329,6 +373,8 @@ export class GameEngine {
       frost: createTowerVisual('frost', true),
       cannon: createTowerVisual('cannon', true),
       lightning: createTowerVisual('lightning', true),
+      bagua: createTowerVisual('bagua', true),
+      furnace: createTowerVisual('furnace', true),
     };
     (Object.values(this.ghostVisuals) as TowerVisual[]).forEach((v) => {
       v.root.visible = false;
@@ -337,15 +383,255 @@ export class GameEngine {
     this.ghostGroup.visible = false;
     this.scene.add(this.ghostGroup);
 
-    // 8. Load persisted difficulty & best wave record, bind listeners & start loop
+    // 8. Load persisted difficulty, best wave & autosave record, bind listeners & start loop
     this.difficulty = this.loadDifficulty();
     this.gold = DIFFICULTY_CONFIGS[this.difficulty].initialGold;
     this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
     this.bestWave = this.loadBestWave();
+    this.savedRun = this.loadAutosave();
+    this.syncMusicState();
     this.bindEvents();
     this.emitState();
     this.lastFrameTime = performance.now();
     this.loop();
+  }
+
+  private syncMusicState(): void {
+    const intensity = !this.waveActive
+      ? 'prep'
+      : this.currentWaveDef.isMilestone
+        ? 'milestone'
+        : 'battle';
+    this.audio.setMusicState(intensity, this.activeAtmosphere);
+  }
+
+  private resetDamageStats(): void {
+    this.totalDamageDealt = 0;
+    this.lastRecap = null;
+    for (const t of ALL_TOWER_TYPES) {
+      this.damageByType[t] = 0;
+    }
+  }
+
+  private loadAutosave(): SavedRunState | null {
+    try {
+      const raw = window.localStorage.getItem(AUTOSAVE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SavedRunState;
+      if (
+        !parsed ||
+        parsed.version !== 1 ||
+        !MAP_DEFINITIONS[parsed.mapId] ||
+        !DIFFICULTY_CONFIGS[parsed.difficulty] ||
+        !Array.isArray(parsed.towers)
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private persistAutosave(): void {
+    if (this.status === 'defeat' || this.waveActive) return;
+    if (this.towers.length === 0 && this.waveNumber <= 1) return;
+    const payload: SavedRunState = {
+      version: 1,
+      mapId: this.mapId,
+      difficulty: this.difficulty,
+      gold: this.gold,
+      lives: this.lives,
+      waveNumber: this.waveNumber,
+      wavesCleared: this.wavesCleared,
+      kills: this.kills,
+      totalDamageDealt: Math.round(this.totalDamageDealt),
+      damageByType: { ...this.damageByType },
+      towers: this.towers.map((t) => ({
+        padId: t.pad.id,
+        type: t.type,
+        level: t.level,
+        totalInvested: t.totalInvested,
+        kills: t.kills,
+        damageDealt: Math.round(t.damageDealt),
+        targetMode: t.targetMode,
+      })),
+      savedAt: Date.now(),
+    };
+    this.savedRun = payload;
+    try {
+      window.localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  public clearSavedRun(): void {
+    this.savedRun = null;
+    try {
+      window.localStorage.removeItem(AUTOSAVE_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures
+    }
+    this.emitState();
+  }
+
+  private loadLeaderboard(): LeaderboardEntry[] {
+    try {
+      const raw = window.localStorage.getItem(LEADERBOARD_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as LeaderboardEntry[]).slice(0, 5) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private recordLeaderboardAndBuildRecap(): BattleRecap {
+    const total = Math.max(1, Math.round(this.totalDamageDealt));
+    const breakdown = ALL_TOWER_TYPES.map((type) => ({
+      type,
+      damage: Math.round(this.damageByType[type] ?? 0),
+      share: Math.round(((this.damageByType[type] ?? 0) / total) * 100),
+    }))
+      .filter((item) => item.damage > 0)
+      .sort((a, b) => b.damage - a.damage);
+
+    let mvpTower: TowerEntity | null = null;
+    for (const t of this.towers) {
+      if (
+        !mvpTower ||
+        t.damageDealt > mvpTower.damageDealt ||
+        (t.damageDealt === mvpTower.damageDealt && t.kills > mvpTower.kills)
+      ) {
+        mvpTower = t;
+      }
+    }
+    const mvp =
+      mvpTower && (mvpTower.damageDealt > 0 || mvpTower.kills > 0)
+        ? {
+            type: mvpTower.type,
+            level: mvpTower.level,
+            kills: mvpTower.kills,
+            damageDealt: Math.round(mvpTower.damageDealt),
+          }
+        : null;
+
+    const entry: LeaderboardEntry = {
+      mapId: this.mapId,
+      difficulty: this.difficulty,
+      wavesCleared: this.wavesCleared,
+      kills: this.kills,
+      totalDamage: Math.round(this.totalDamageDealt),
+      mvpName: mvp
+        ? `${TOWER_CONFIGS[mvp.type].name}·${toChineseNumeral(mvp.level)}阶`
+        : '—',
+      timestamp: Date.now(),
+    };
+
+    const board = [...this.loadLeaderboard(), entry]
+      .sort(
+        (a, b) =>
+          b.wavesCleared - a.wavesCleared ||
+          b.kills - a.kills ||
+          b.totalDamage - a.totalDamage
+      )
+      .slice(0, 5);
+    try {
+      window.localStorage.setItem(LEADERBOARD_STORAGE_KEY, JSON.stringify(board));
+    } catch {
+      // Ignore storage failures
+    }
+
+    return {
+      totalDamage: Math.round(this.totalDamageDealt),
+      damageByType: breakdown,
+      mvp,
+      leaderboard: board,
+    };
+  }
+
+  public resumeSavedRun(): boolean {
+    const save = this.savedRun ?? this.loadAutosave();
+    if (!save) return false;
+
+    this.difficulty = save.difficulty;
+    this.saveDifficulty(save.difficulty);
+    const needRemount = save.mapId !== this.mapId;
+    this.mapId = save.mapId;
+    this.atmosphereMode = 'auto';
+
+    this.enemies.forEach((e) => this.scene.remove(e.visual.root));
+    this.enemies.length = 0;
+    this.projectiles.forEach((p) => this.scene.remove(p.mesh));
+    this.projectiles.length = 0;
+    this.towers.forEach((t) => {
+      this.scene.remove(t.visual.root);
+      t.pad.tower = null;
+    });
+    this.towers.length = 0;
+    this.spawnQueue.length = 0;
+    this.effects.clearDynamic();
+
+    if (needRemount) {
+      this.mountMapGeometry(save.mapId);
+    }
+
+    this.gold = save.gold;
+    this.lives = Math.max(1, Math.min(INITIAL_LIVES, save.lives));
+    this.waveNumber = Math.max(1, save.waveNumber);
+    this.wavesCleared = Math.max(0, save.wavesCleared);
+    this.kills = Math.max(0, save.kills);
+    this.resetDamageStats();
+    this.totalDamageDealt = Math.max(0, save.totalDamageDealt || 0);
+    for (const t of ALL_TOWER_TYPES) {
+      this.damageByType[t] = Math.max(0, save.damageByType?.[t] ?? 0);
+    }
+    this.currentWaveDef = generateWaveDefinition(this.waveNumber, this.difficulty);
+    this.waveActive = false;
+    this.waveElapsed = 0;
+    this.autoWaveTimer = null;
+    this.nextLaneCursor = 0;
+    this.paused = false;
+    this.status = this.waveNumber > 1 ? 'playing' : 'ready';
+    this.selectedTower = null;
+    this.selectedBuildType = 'archer';
+    this.hoveredPad = null;
+
+    for (const rec of save.towers) {
+      const pad = this.pads.find((p) => p.id === rec.padId);
+      if (!pad || pad.tower || !TOWER_CONFIGS[rec.type]) continue;
+      this.spawnTowerOnPad(
+        pad,
+        rec.type,
+        Math.max(1, rec.level),
+        rec.totalInvested,
+        rec.kills,
+        rec.damageDealt,
+        rec.targetMode
+      );
+    }
+
+    this.syncActiveAtmosphere(false);
+    this.syncMusicState();
+    this.updateSelectionVisuals();
+    this.resetCamera();
+
+    const mapDef = MAP_DEFINITIONS[this.mapId];
+    this.audio.unlock();
+    this.audio.playWaveStart();
+    this.callbacks.onScrollBanner?.({
+      seal: '续',
+      title: `续守前局 · ${mapDef.name}`,
+      subtitle: `第 ${this.waveNumber} 波待发 · 已恢复 ${this.towers.length} 座古塔阵型`,
+      tone: 'atmosphere',
+    });
+    this.callbacks.onNotice(
+      `已恢复「${mapDef.name}」第 ${this.waveNumber} 波进度`,
+      'good'
+    );
+    this.emitState();
+    return true;
   }
 
   private loadDifficulty(): DifficultyId {
@@ -413,6 +699,7 @@ export class GameEngine {
         : this.atmosphereMode;
     const changed = nextId !== this.activeAtmosphere;
     this.activeAtmosphere = nextId;
+    this.syncMusicState();
     if (changed && announceScroll) {
       const preset = ATMOSPHERE_PRESETS[nextId];
       this.callbacks.onScrollBanner?.({
@@ -520,11 +807,13 @@ export class GameEngine {
     this.autoWaveTimer = null;
     this.status = 'playing';
     this.paused = false;
+    this.audio.unlock();
     this.audio.playWaveStart();
 
-    // Update dynamic time-of-day & trigger traditional ink scroll banner on milestone or weather shift
+    // Update dynamic time-of-day, BGM intensity & scroll banner
     const prevAtmo = this.activeAtmosphere;
     this.syncActiveAtmosphere(false);
+    this.syncMusicState();
     const atmoPreset = ATMOSPHERE_PRESETS[this.activeAtmosphere];
 
     if (waveDef.isMilestone) {
@@ -647,10 +936,12 @@ export class GameEngine {
     this.paused = false;
     this.status = 'ready';
     this.kills = 0;
+    this.resetDamageStats();
     this.selectedTower = null;
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
     this.syncActiveAtmosphere(false);
+    this.syncMusicState();
     this.updateSelectionVisuals();
     this.resetCamera();
     this.emitState();
@@ -672,6 +963,24 @@ export class GameEngine {
     this.emitState();
   }
 
+  public toggleBgmMute(): void {
+    this.audio.bgmMuted = !this.audio.bgmMuted;
+    this.emitState();
+  }
+
+  public setBgmVolume(value: number): void {
+    this.audio.bgmVolume = value;
+    this.emitState();
+  }
+
+  public setSelectedTowerTargetMode(mode: TargetMode): void {
+    const tower = this.selectedTower;
+    if (!tower || tower.type === 'bagua') return;
+    tower.targetMode = mode;
+    this.persistAutosave();
+    this.emitState();
+  }
+
   public upgradeSelectedTower(): void {
     const tower = this.selectedTower;
     if (!tower) return;
@@ -686,11 +995,16 @@ export class GameEngine {
     tower.level += 1;
     tower.visual.setLevel(tower.level);
     this.effects.spawnBuildFlourish(tower.pad.position);
-    this.audio.playUpgrade();
+    if (tower.type === 'bagua') {
+      this.audio.playBaguaPulse();
+    } else {
+      this.audio.playUpgrade();
+    }
     this.callbacks.onNotice(
       `${TOWER_CONFIGS[tower.type].name} 升至${toChineseNumeral(tower.level)}阶`,
       'good'
     );
+    this.persistAutosave();
     this.updateSelectionVisuals();
     this.emitState();
   }
@@ -709,6 +1023,7 @@ export class GameEngine {
     this.selectedTower = null;
     this.audio.playSell();
     this.callbacks.onNotice(`已拆除，返还 ${refund} 银两`, 'info');
+    this.persistAutosave();
     this.updateSelectionVisuals();
     this.emitState();
   }
@@ -761,16 +1076,19 @@ export class GameEngine {
     this.paused = false;
     this.status = 'ready';
     this.kills = 0;
+    this.resetDamageStats();
     this.selectedTower = null;
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
 
     this.syncActiveAtmosphere(false);
+    this.syncMusicState();
     this.updateSelectionVisuals();
     this.resetCamera();
 
     const mapDef = MAP_DEFINITIONS[nextMapId];
     const diffCfg = DIFFICULTY_CONFIGS[this.difficulty];
+    this.audio.unlock();
     this.audio.playWaveStart();
     this.callbacks.onScrollBanner?.({
       seal: mapDef.sealText,
@@ -834,10 +1152,12 @@ export class GameEngine {
     this.paused = false;
     this.status = 'ready';
     this.kills = 0;
+    this.resetDamageStats();
     this.selectedTower = null;
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
     this.syncActiveAtmosphere(false);
+    this.syncMusicState();
 
     this.updateSelectionVisuals();
     this.resetCamera();
@@ -881,6 +1201,8 @@ export class GameEngine {
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
     this.canvas.removeEventListener('pointerup', this.handlePointerUp);
+    this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.audio.dispose();
     this.controls.dispose();
     this.renderer.dispose();
   }
@@ -894,6 +1216,7 @@ export class GameEngine {
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
     this.canvas.addEventListener('pointerup', this.handlePointerUp);
+    this.canvas.addEventListener('pointercancel', this.handlePointerCancel);
   }
 
   private handleResize = (): void => {
@@ -916,6 +1239,10 @@ export class GameEngine {
       this.selectBuildType('cannon');
     } else if (key === '4') {
       this.selectBuildType('lightning');
+    } else if (key === '5') {
+      this.selectBuildType('bagua');
+    } else if (key === '6') {
+      this.selectBuildType('furnace');
     } else if (key === 'escape') {
       this.selectedBuildType = null;
       this.selectedTower = null;
@@ -936,6 +1263,14 @@ export class GameEngine {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
+    this.audio.unlock();
+    this.activePointers.add(e.pointerId);
+    if (this.activePointers.size > 1) {
+      this.hadMultiTouchGesture = true;
+      this.pointerDownPos = null;
+      return;
+    }
+
     this.updatePointerNdc(e);
     const padHit = this.raycastPads();
     if (padHit !== this.hoveredPad) {
@@ -950,11 +1285,21 @@ export class GameEngine {
       x: e.clientX,
       y: e.clientY,
       button: e.button,
+      pointerType: e.pointerType,
       hoveredEmptyPad,
     };
   };
 
+  private handlePointerCancel = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size === 0) {
+      this.hadMultiTouchGesture = false;
+    }
+    this.pointerDownPos = null;
+  };
+
   private handlePointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch' && this.activePointers.size > 1) return;
     this.updatePointerNdc(e);
     const padHit = this.raycastPads();
     if (padHit !== this.hoveredPad) {
@@ -968,17 +1313,25 @@ export class GameEngine {
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.hadMultiTouchGesture) {
+      if (this.activePointers.size === 0) {
+        this.hadMultiTouchGesture = false;
+      }
+      this.pointerDownPos = null;
+      return;
+    }
     if (!this.pointerDownPos) return;
     const dist = Math.hypot(
       e.clientX - this.pointerDownPos.x,
       e.clientY - this.pointerDownPos.y
     );
     const btn = this.pointerDownPos.button;
+    const tapThreshold = this.pointerDownPos.pointerType === 'touch' ? 16 : 10;
     const downEmptyPad = this.pointerDownPos.hoveredEmptyPad;
     this.pointerDownPos = null;
 
-    // Ignore drags (camera orbit/pan)
-    if (dist > 10 || btn !== 0) return;
+    if (dist > tapThreshold || (btn !== 0 && e.pointerType === 'mouse')) return;
 
     this.updatePointerNdc(e);
 
@@ -1060,6 +1413,50 @@ export class GameEngine {
 
   // ---- Tower Placement ----
 
+  private spawnTowerOnPad(
+    pad: BuildPadRuntime,
+    type: TowerType,
+    level: number,
+    totalInvested: number,
+    kills = 0,
+    damageDealt = 0,
+    targetMode?: TargetMode
+  ): TowerEntity {
+    const visual = createTowerVisual(type, false);
+    visual.root.position.copy(pad.position);
+    visual.setLevel(level);
+    this.scene.add(visual.root);
+
+    const id = `tower-${this.nextTowerId++}`;
+    const hitMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.18, 1.28, 3.6, 10),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitMesh.position.y = 1.8;
+    hitMesh.userData = { kind: 'tower', towerId: id };
+    visual.root.add(hitMesh);
+
+    const defaultMode: TargetMode = type === 'frost' ? 'smart_frost' : 'first';
+    const tower: TowerEntity = {
+      id,
+      pad,
+      type,
+      level,
+      totalInvested,
+      kills,
+      damageDealt,
+      targetMode: targetMode ?? defaultMode,
+      cooldown: 0.15,
+      recoilAmount: 0,
+      visual,
+      hitMesh,
+    };
+
+    pad.tower = tower;
+    this.towers.push(tower);
+    return tower;
+  }
+
   private tryBuildTower(pad: BuildPadRuntime, type: TowerType): void {
     if (this.status === 'defeat') return;
     const cfg = TOWER_CONFIGS[type];
@@ -1072,39 +1469,55 @@ export class GameEngine {
     }
 
     this.gold -= cfg.cost;
-    const visual = createTowerVisual(type, false);
-    visual.root.position.copy(pad.position);
-    this.scene.add(visual.root);
-
-    const id = `tower-${this.nextTowerId++}`;
-    const hitMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.18, 1.28, 3.6, 10),
-      new THREE.MeshBasicMaterial({ visible: false })
-    );
-    hitMesh.position.y = 1.8;
-    hitMesh.userData = { kind: 'tower', towerId: id };
-    visual.root.add(hitMesh);
-
-    const tower: TowerEntity = {
-      id,
-      pad,
-      type,
-      level: 1,
-      totalInvested: cfg.cost,
-      kills: 0,
-      cooldown: 0.15,
-      recoilAmount: 0,
-      visual,
-      hitMesh,
-    };
-
-    pad.tower = tower;
-    this.towers.push(tower);
+    this.spawnTowerOnPad(pad, type, 1, cfg.cost);
     this.effects.spawnBuildFlourish(pad.position);
-    this.audio.playBuild();
+    if (type === 'bagua') {
+      this.audio.playBaguaPulse();
+    } else {
+      this.audio.playBuild();
+    }
     this.callbacks.onNotice(`已筑起 ${cfg.name}`, 'good');
+    this.persistAutosave();
     this.updateSelectionVisuals();
     this.emitState();
+  }
+
+  private computeTowerAuraBuff(tower: TowerEntity): TowerAuraBuff {
+    if (tower.type === 'bagua') {
+      return { damageBonus: 0, rateBonus: 0, rangeBonus: 0 };
+    }
+    let damageBonus = 0;
+    let rateBonus = 0;
+    let rangeBonus = 0;
+    const tx = tower.pad.position.x;
+    const tz = tower.pad.position.z;
+    for (const other of this.towers) {
+      if (other.type !== 'bagua') continue;
+      const stats = getTowerLevelStats('bagua', other.level);
+      const dx = other.pad.position.x - tx;
+      const dz = other.pad.position.z - tz;
+      if (dx * dx + dz * dz <= stats.range * stats.range) {
+        damageBonus = Math.max(damageBonus, stats.auraDamageBonus ?? 0);
+        rateBonus = Math.max(rateBonus, stats.auraRateBonus ?? 0);
+        rangeBonus = Math.max(rangeBonus, stats.auraRangeBonus ?? 0);
+      }
+    }
+    return { damageBonus, rateBonus, rangeBonus };
+  }
+
+  private countBuffedAllies(baguaTower: TowerEntity): number {
+    const stats = getTowerLevelStats('bagua', baguaTower.level);
+    const rSq = stats.range * stats.range;
+    const bx = baguaTower.pad.position.x;
+    const bz = baguaTower.pad.position.z;
+    let count = 0;
+    for (const other of this.towers) {
+      if (other === baguaTower || other.type === 'bagua') continue;
+      const dx = other.pad.position.x - bx;
+      const dz = other.pad.position.z - bz;
+      if (dx * dx + dz * dz <= rSq) count += 1;
+    }
+    return count;
   }
 
   private updateSelectionVisuals(): void {
@@ -1139,15 +1552,19 @@ export class GameEngine {
         this.selectedTower.type,
         this.selectedTower.level
       );
+      const aura = this.computeTowerAuraBuff(this.selectedTower);
+      const effectiveRange = stats.range * (1 + aura.rangeBonus);
       this.rangeRing.visible = true;
       this.rangeRing.position.set(
         this.selectedTower.pad.position.x,
         this.selectedTower.pad.position.y + 0.26,
         this.selectedTower.pad.position.z
       );
-      this.rangeRing.scale.setScalar(stats.range);
+      this.rangeRing.scale.setScalar(effectiveRange);
       (this.rangeRing.material as THREE.MeshBasicMaterial).color.setHex(
-        INK_PALETTE.ochreGold
+        this.selectedTower.type === 'bagua'
+          ? INK_PALETTE.mineralTeal
+          : INK_PALETTE.ochreGold
       );
     } else if (
       this.hoveredPad &&
@@ -1378,9 +1795,11 @@ export class GameEngine {
       this.waveNumber += 1;
       this.currentWaveDef = generateWaveDefinition(this.waveNumber, this.difficulty);
       this.autoWaveTimer = this.autoWave ? 3.5 : null;
+      this.syncMusicState();
+      this.persistAutosave();
 
       this.callbacks.onNotice(
-        `第 ${completedWave.waveNumber} 波已清剿，赏银 +${completedWave.bonusGold}${milestoneMsg}`,
+        `第 ${completedWave.waveNumber} 波已清剿，赏银 +${completedWave.bonusGold}${milestoneMsg}（已自动存档）`,
         'good'
       );
       this.emitState();
@@ -1425,6 +1844,11 @@ export class GameEngine {
       bleedDripTimer: 0,
       chillTimer: 0,
       chillFactor: 0,
+      burnTimer: 0,
+      burnDps: 0,
+      burnPercentHp: 0,
+      burnEmberTimer: 0,
+      burnSourceTower: null,
       shockTimer: 0,
       shockDuration: 0.6,
       shockStrength: 0,
@@ -1494,6 +1918,7 @@ export class GameEngine {
       if (e.bleeding) {
         const bleedDmg = e.maxHp * BLEED_DPS_RATIO * dt;
         e.hp -= bleedDmg;
+        this.recordDamage(bleedDmg, e.lastDamagedBy);
         e.visual.setHpRatio(e.hp / e.maxHp);
         if (e.hp <= 0) {
           this.killEnemy(e, e.lastDamagedBy);
@@ -1510,6 +1935,40 @@ export class GameEngine {
           const groundY = bodyPos.y;
           bodyPos.y += e.type === 'golem' ? 1.2 : e.type === 'soldier' ? 0.95 : 0.55;
           this.effects.spawnBloodDrip(bodyPos, groundY, e.type === 'golem');
+        }
+      }
+
+      // Hellfire Burning DoT (flat DPS + % max HP DPS, stacks with Bleeding & Chill!)
+      if (e.burnTimer > 0) {
+        e.burnTimer = Math.max(0, e.burnTimer - dt);
+        const burnDmg = (e.burnDps + e.maxHp * e.burnPercentHp) * dt;
+        e.hp -= burnDmg;
+        this.recordDamage(burnDmg, e.burnSourceTower ?? e.lastDamagedBy);
+        e.visual.setHpRatio(e.hp / e.maxHp);
+        if (e.hp <= 0) {
+          this.killEnemy(e, e.burnSourceTower ?? e.lastDamagedBy);
+          this.scene.remove(e.visual.root);
+          this.enemies.splice(i, 1);
+          stateDirty = true;
+          continue;
+        }
+        if (!e.bleeding && e.hp / e.maxHp <= BLEED_HP_THRESHOLD) {
+          e.bleeding = true;
+          e.bleedDripTimer = 0.08;
+          e.visual.setBleeding(true);
+        }
+
+        e.burnEmberTimer -= dt;
+        if (e.burnEmberTimer <= 0) {
+          e.burnEmberTimer = 0.2 + Math.random() * 0.12;
+          const emberPos = e.visual.root.position.clone();
+          emberPos.y += e.type === 'golem' ? 1.35 : e.type === 'soldier' ? 1.0 : 0.6;
+          this.effects.spawnBurnEmber(emberPos, e.type === 'golem');
+        }
+        if (e.burnTimer <= 0) {
+          e.burnDps = 0;
+          e.burnPercentHp = 0;
+          e.visual.setBurning(false);
         }
       }
 
@@ -1566,6 +2025,9 @@ export class GameEngine {
         if (this.lives <= 0) {
           this.status = 'defeat';
           this.waveActive = false;
+          this.syncMusicState();
+          this.clearSavedRun();
+          this.lastRecap = this.recordLeaderboardAndBuildRecap();
           this.audio.playDefeat();
         }
         stateDirty = true;
@@ -1597,37 +2059,65 @@ export class GameEngine {
 
   private updateTowers(dt: number): void {
     for (const tower of this.towers) {
-      const stats = getTowerLevelStats(tower.type, tower.level);
+      const baseStats = getTowerLevelStats(tower.type, tower.level);
 
-      // Recover weapon recoil faster as attack speed increases
+      // Bagua Aura Altar is pure support: only animates its rotating Taiji disc & talismans
+      if (tower.type === 'bagua') {
+        tower.visual.updateIdle?.(this.totalElapsed, 0);
+        continue;
+      }
+
+      const aura = this.computeTowerAuraBuff(tower);
+      const effectiveRange = baseStats.range * (1 + aura.rangeBonus);
+      const effectiveFireRate = baseStats.fireRate * (1 + aura.rateBonus);
+      const effectiveStats: TowerLevelStats =
+        aura.damageBonus > 0 || aura.rateBonus > 0 || aura.rangeBonus > 0
+          ? {
+              ...baseStats,
+              damage: Math.round(baseStats.damage * (1 + aura.damageBonus)),
+              range: effectiveRange,
+              fireRate: effectiveFireRate,
+              burnDps: baseStats.burnDps
+                ? Math.round(baseStats.burnDps * (1 + aura.damageBonus))
+                : undefined,
+            }
+          : baseStats;
+
       if (tower.recoilAmount > 0) {
-        const recoverSpeed = 3.8 + stats.fireRate * 2.4;
+        const recoverSpeed = 3.8 + effectiveFireRate * 2.4;
         tower.recoilAmount = Math.max(0, tower.recoilAmount - dt * recoverSpeed);
-        if (tower.type === 'archer' || tower.type === 'cannon') {
+        if (
+          tower.type === 'archer' ||
+          tower.type === 'cannon' ||
+          tower.type === 'furnace'
+        ) {
           const kick =
             tower.type === 'cannon'
               ? 0.36 + Math.min(0.14, (tower.level - 1) * 0.035)
-              : 0.3;
+              : 0.28;
           tower.visual.recoilPart.position.z =
             (tower.type === 'cannon' ? 0.08 : 0) - tower.recoilAmount * kick;
         }
       }
 
-      // Idle magical rotation for Frost Pavilion crystal & Lightning Altar armillary rings
       tower.visual.updateIdle?.(this.totalElapsed, tower.recoilAmount);
 
       if (tower.cooldown > 0) {
         tower.cooldown -= dt;
       }
 
-      const bestTarget = this.selectTowerTarget(tower, stats.range);
+      const bestTarget = this.selectTowerTarget(tower, effectiveRange);
 
       if (bestTarget) {
         const dx = bestTarget.visual.root.position.x - tower.pad.position.x;
         const dz = bestTarget.visual.root.position.z - tower.pad.position.z;
         const desiredYaw = Math.atan2(dx, dz);
-        const turnSpeed = 10 + stats.fireRate * 2.5;
-        if (tower.type === 'archer' || tower.type === 'cannon') {
+        const turnSpeed = 10 + effectiveFireRate * 2.5;
+        if (
+          tower.type === 'archer' ||
+          tower.type === 'cannon' ||
+          tower.type === 'furnace'
+        ) {
           tower.visual.turretHead.rotation.y = lerpAngle(
             tower.visual.turretHead.rotation.y,
             desiredYaw,
@@ -1636,22 +2126,14 @@ export class GameEngine {
         }
 
         if (tower.cooldown <= 0) {
-          this.fireTower(tower, bestTarget, stats);
-          tower.cooldown = 1 / stats.fireRate;
+          this.fireTower(tower, bestTarget, effectiveStats);
+          tower.cooldown = 1 / Math.max(0.1, effectiveFireRate);
           tower.recoilAmount = 1;
         }
       }
     }
   }
 
-  /**
-   * Selects the optimal enemy within `range`:
-   * - Frost Pavilion (`frost`): prioritizes un-chilled targets (skipping enemies already slowed
-   *   or with a frost shard already mid-air toward them), picking the furthest-along un-chilled
-   *   enemy first so expired slows at the front are immediately re-applied. Only when every enemy
-   *   in range is already slowed does it fall back to refreshing the enemy closest to thawing.
-   * - All other towers: classic "First" targeting (furthest progress along the path).
-   */
   private selectTowerTarget(
     tower: TowerEntity,
     range: number
@@ -1660,62 +2142,90 @@ export class GameEngine {
     const tz = tower.pad.position.z;
     const rangeSq = range * range;
 
-    if (tower.type !== 'frost') {
-      let bestTarget: EnemyEntity | null = null;
-      let bestProgress = -1;
+    if (tower.targetMode === 'smart_frost') {
+      let bestUnchilled: EnemyEntity | null = null;
+      let bestUnchilledProgress = -1;
+      let bestSoonestThaw: EnemyEntity | null = null;
+      let lowestChillTime = Infinity;
+      let soonestThawProgress = -1;
+
       for (const e of this.enemies) {
         if (!e.alive) continue;
         const dx = e.visual.root.position.x - tx;
         const dz = e.visual.root.position.z - tz;
-        if (dx * dx + dz * dz <= rangeSq && e.totalProgress > bestProgress) {
-          bestProgress = e.totalProgress;
-          bestTarget = e;
+        if (dx * dx + dz * dz > rangeSq) continue;
+
+        const hasIncomingFrost = this.projectiles.some(
+          (p) => p.kind === 'frost' && p.targetEnemy === e
+        );
+        const isEffectivelyChilled = e.chillTimer > 0 || hasIncomingFrost;
+
+        if (!isEffectivelyChilled) {
+          if (e.totalProgress > bestUnchilledProgress) {
+            bestUnchilledProgress = e.totalProgress;
+            bestUnchilled = e;
+          }
+        } else {
+          const effectiveRemaining = e.chillTimer > 0 ? e.chillTimer : 99;
+          if (
+            effectiveRemaining < lowestChillTime - 0.05 ||
+            (Math.abs(effectiveRemaining - lowestChillTime) <= 0.05 &&
+              e.totalProgress > soonestThawProgress)
+          ) {
+            lowestChillTime = effectiveRemaining;
+            soonestThawProgress = e.totalProgress;
+            bestSoonestThaw = e;
+          }
         }
       }
-      return bestTarget;
+      return bestUnchilled ?? bestSoonestThaw;
     }
 
-    // Frost smart-chill targeting
-    let bestUnchilled: EnemyEntity | null = null;
-    let bestUnchilledProgress = -1;
-
-    let bestSoonestThaw: EnemyEntity | null = null;
-    let lowestChillTime = Infinity;
-    let soonestThawProgress = -1;
+    let bestTarget: EnemyEntity | null = null;
+    let bestMetric =
+      tower.targetMode === 'weakest' || tower.targetMode === 'closest'
+        ? Infinity
+        : -Infinity;
+    let bestTieBreak = -1;
 
     for (const e of this.enemies) {
       if (!e.alive) continue;
       const dx = e.visual.root.position.x - tx;
       const dz = e.visual.root.position.z - tz;
-      if (dx * dx + dz * dz > rangeSq) continue;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > rangeSq) continue;
 
-      const hasIncomingFrost = this.projectiles.some(
-        (p) => p.kind === 'frost' && p.targetEnemy === e
-      );
-      const isEffectivelyChilled = e.chillTimer > 0 || hasIncomingFrost;
-
-      if (!isEffectivelyChilled) {
-        if (e.totalProgress > bestUnchilledProgress) {
-          bestUnchilledProgress = e.totalProgress;
-          bestUnchilled = e;
+      if (tower.targetMode === 'first') {
+        if (e.totalProgress > bestMetric) {
+          bestMetric = e.totalProgress;
+          bestTarget = e;
         }
-      } else {
-        // Fallback: if all enemies in range are already slowed (or have frost mid-air),
-        // refresh whoever will thaw soonest without double-firing at a mid-air shard
-        const effectiveRemaining = e.chillTimer > 0 ? e.chillTimer : 99;
+      } else if (tower.targetMode === 'strongest') {
         if (
-          effectiveRemaining < lowestChillTime - 0.05 ||
-          (Math.abs(effectiveRemaining - lowestChillTime) <= 0.05 &&
-            e.totalProgress > soonestThawProgress)
+          e.hp > bestMetric + 0.5 ||
+          (Math.abs(e.hp - bestMetric) <= 0.5 && e.totalProgress > bestTieBreak)
         ) {
-          lowestChillTime = effectiveRemaining;
-          soonestThawProgress = e.totalProgress;
-          bestSoonestThaw = e;
+          bestMetric = e.hp;
+          bestTieBreak = e.totalProgress;
+          bestTarget = e;
+        }
+      } else if (tower.targetMode === 'weakest') {
+        if (
+          e.hp < bestMetric - 0.5 ||
+          (Math.abs(e.hp - bestMetric) <= 0.5 && e.totalProgress > bestTieBreak)
+        ) {
+          bestMetric = e.hp;
+          bestTieBreak = e.totalProgress;
+          bestTarget = e;
+        }
+      } else if (tower.targetMode === 'closest') {
+        if (dSq < bestMetric) {
+          bestMetric = dSq;
+          bestTarget = e;
         }
       }
     }
-
-    return bestUnchilled ?? bestSoonestThaw;
+    return bestTarget;
   }
 
   private fireTower(
@@ -1770,6 +2280,9 @@ export class GameEngine {
           splashRadius: 0,
           slowFactor: 0,
           slowDuration: 0,
+          burnDps: 0,
+          burnPercentHp: 0,
+          burnDuration: 0,
           elapsed: 0,
           duration: flightTime,
           arcHeight: Math.min(2.2, dist * 0.14) + Math.abs(norm) * 0.25,
@@ -1805,6 +2318,9 @@ export class GameEngine {
         splashRadius: stats.splashRadius,
         slowFactor: stats.slowFactor ?? 0.32,
         slowDuration: stats.slowDuration ?? 2.4,
+        burnDps: 0,
+        burnPercentHp: 0,
+        burnDuration: 0,
         elapsed: 0,
         duration: Math.max(0.15, dist / frostSpeed),
         arcHeight: Math.min(1.6, dist * 0.1),
@@ -1873,6 +2389,43 @@ export class GameEngine {
       return;
     }
 
+    if (tower.type === 'furnace') {
+      this.audio.playFireCast();
+      this.effects.spawnMuzzleFlash(baseMuzzle, 'fire', tower.level);
+
+      const targetPos = target.visual.root.position.clone();
+      targetPos.y += target.type === 'golem' ? 1.1 : 0.72;
+      const dist = baseMuzzle.distanceTo(targetPos);
+      const mesh = createFireOrbMesh(stats.projectileScale, tower.level);
+      mesh.position.copy(baseMuzzle);
+      this.scene.add(mesh);
+
+      const fireSpeed = 16.5 + stats.fireRate * 3.5;
+      this.projectiles.push({
+        kind: 'fire',
+        mesh,
+        sourceTower: tower,
+        level: tower.level,
+        startPos: baseMuzzle,
+        targetPos,
+        lateralCurve: new THREE.Vector3(0, 0, 0),
+        targetOffset: new THREE.Vector3(0, 0, 0),
+        targetEnemy: target,
+        damage: stats.damage,
+        splashRadius: stats.splashRadius,
+        slowFactor: 0,
+        slowDuration: 0,
+        burnDps: stats.burnDps ?? 14,
+        burnPercentHp: stats.burnPercentHp ?? 0.018,
+        burnDuration: stats.burnDuration ?? 3.5,
+        elapsed: 0,
+        duration: Math.max(0.18, dist / fireSpeed),
+        arcHeight: Math.min(2.6, 0.9 + dist * 0.14),
+        playImpactAudio: true,
+      });
+      return;
+    }
+
     // Cannon (single heavy thunder-bomb with expanding AoE blast radius)
     this.audio.playCannonFire();
     this.effects.spawnMuzzleFlash(baseMuzzle, 'cannon', tower.level);
@@ -1908,6 +2461,9 @@ export class GameEngine {
         splashRadius: stats.splashRadius,
         slowFactor: 0,
         slowDuration: 0,
+        burnDps: 0,
+        burnPercentHp: 0,
+        burnDuration: 0,
         elapsed: 0,
         duration: flightTime,
         arcHeight: Math.min(5.0, 1.8 + dist * 0.28) + (i % 2) * 0.45,
@@ -1921,9 +2477,9 @@ export class GameEngine {
       const p = this.projectiles[i];
       p.elapsed += dt;
 
-      // Arrows & frost shards home onto moving enemies; cannonballs lead slightly
+      // Arrows, frost shards & fire orbs home onto moving enemies; cannonballs lead slightly
       if (p.targetEnemy && p.targetEnemy.alive) {
-        if (p.kind === 'arrow' || p.kind === 'frost') {
+        if (p.kind === 'arrow' || p.kind === 'frost' || p.kind === 'fire') {
           p.targetPos.copy(p.targetEnemy.visual.root.position);
           p.targetPos.y += p.targetEnemy.type === 'golem' ? 1.25 : 0.85;
         } else if (p.elapsed / p.duration < 0.55) {
@@ -1943,13 +2499,13 @@ export class GameEngine {
       nextPos.addScaledVector(p.lateralCurve, sinArc);
       p.mesh.position.copy(nextPos);
 
-      // Orient arrow/frost shard along tangent velocity
+      // Orient arrow/frost/fire projectile along tangent velocity
       if (
-        (p.kind === 'arrow' || p.kind === 'frost') &&
+        (p.kind === 'arrow' || p.kind === 'frost' || p.kind === 'fire') &&
         nextPos.distanceToSquared(prevPos) > 0.00001
       ) {
         p.mesh.lookAt(nextPos.clone().add(nextPos.clone().sub(prevPos)));
-        if (p.kind === 'frost') {
+        if (p.kind === 'frost' || p.kind === 'fire') {
           p.mesh.rotateZ(p.elapsed * 9);
         }
       } else if (p.kind === 'cannon') {
@@ -1992,6 +2548,27 @@ export class GameEngine {
           this.damageEnemy(e, dmg, p.sourceTower);
         }
       }
+    } else if (p.kind === 'fire') {
+      this.effects.spawnFireBurst(p.targetPos, p.splashRadius, p.level);
+      this.audio.playFireImpact();
+
+      const rSq = p.splashRadius * p.splashRadius;
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        const dx = e.visual.root.position.x - p.targetPos.x;
+        const dz = e.visual.root.position.z - p.targetPos.z;
+        if (dx * dx + dz * dz <= rSq) {
+          e.burnTimer = Math.max(e.burnTimer, p.burnDuration);
+          e.burnDps = Math.max(e.burnDps, p.burnDps);
+          e.burnPercentHp = Math.max(e.burnPercentHp, p.burnPercentHp);
+          e.burnSourceTower = p.sourceTower;
+          e.burnEmberTimer = 0.06;
+          e.visual.setBurning(true);
+          const dmg =
+            e === p.targetEnemy ? p.damage : Math.max(1, Math.round(p.damage * 0.72));
+          this.damageEnemy(e, dmg, p.sourceTower, 0xff7a30);
+        }
+      }
     } else {
       // AoE splash damage for Thunder Cannon
       this.effects.spawnCannonExplosion(p.targetPos, p.splashRadius, p.level);
@@ -2015,6 +2592,16 @@ export class GameEngine {
     }
   }
 
+  private recordDamage(amount: number, sourceTower: TowerEntity | null): void {
+    if (amount <= 0) return;
+    this.totalDamageDealt += amount;
+    if (sourceTower) {
+      sourceTower.damageDealt += amount;
+      this.damageByType[sourceTower.type] =
+        (this.damageByType[sourceTower.type] ?? 0) + amount;
+    }
+  }
+
   private damageEnemy(
     enemy: EnemyEntity,
     amount: number,
@@ -2022,6 +2609,8 @@ export class GameEngine {
     flashColor = INK_PALETTE.cinnabarBright
   ): void {
     if (!enemy.alive) return;
+    const actualDamage = Math.min(enemy.hp, Math.max(0, amount));
+    this.recordDamage(actualDamage, sourceTower);
     enemy.hp -= amount;
     enemy.hitFlashTimer = 0.14;
     enemy.hitFlashColor = flashColor;
@@ -2066,15 +2655,22 @@ export class GameEngine {
   // ---- Snapshot Broadcast ----
 
   private toTowerSnapshot(t: TowerEntity): TowerSnapshot {
+    const auraBuff = this.computeTowerAuraBuff(t);
+    const buffedAlliesCount =
+      t.type === 'bagua' ? this.countBuffedAllies(t) : 0;
     return {
       id: t.id,
       padId: t.pad.id,
       type: t.type,
       level: t.level,
       stats: getTowerLevelStats(t.type, t.level),
+      auraBuff,
+      buffedAlliesCount,
+      targetMode: t.targetMode,
       totalInvested: t.totalInvested,
       sellValue: Math.floor(t.totalInvested * 0.72),
       kills: t.kills,
+      damageDealt: Math.round(t.damageDealt),
     };
   }
 
@@ -2102,12 +2698,24 @@ export class GameEngine {
         : null,
       muted: this.audio.muted,
       volume: this.audio.volume,
+      bgmMuted: this.audio.bgmMuted,
+      bgmVolume: this.audio.bgmVolume,
       kills: this.kills,
       atmosphereMode: this.atmosphereMode,
       activeAtmosphere: this.activeAtmosphere,
       quality: this.quality,
       mapId: this.mapId,
       difficulty: this.difficulty,
+      savedRunSummary: this.savedRun
+        ? {
+            mapId: this.savedRun.mapId,
+            difficulty: this.savedRun.difficulty,
+            waveNumber: this.savedRun.waveNumber,
+            towerCount: this.savedRun.towers.length,
+            gold: this.savedRun.gold,
+          }
+        : null,
+      recap: this.lastRecap,
     });
   }
 }
