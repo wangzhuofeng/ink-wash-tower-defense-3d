@@ -21,6 +21,9 @@ const engine = new GameEngine(canvas, {
   onScrollBanner: (event) => {
     hud.showScrollBanner(event);
   },
+  onTowerBadgesFrame: (badges) => {
+    hud.updateTowerBadges(badges);
+  },
 });
 
 hud.bindEngine(engine);

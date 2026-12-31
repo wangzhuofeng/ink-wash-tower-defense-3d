@@ -409,6 +409,17 @@ export interface TowerAuraBuff {
   rangeBonus: number;
 }
 
+export interface TowerOverlayMetric {
+  id: string;
+  type: TowerType;
+  kills: number;
+  damageDealt: number;
+  buffedAlliesCount: number;
+  screenX: number;
+  screenY: number;
+  visible: boolean;
+}
+
 export interface TowerSnapshot {
   id: string;
   padId: string;

@@ -55,6 +55,7 @@ import {
   TargetMode,
   TowerAuraBuff,
   TowerLevelStats,
+  TowerOverlayMetric,
   TowerSnapshot,
   TowerType,
   WaveDefinition,
@@ -168,6 +169,7 @@ export interface EngineCallbacks {
   onStateChange: (snapshot: GameSnapshot) => void;
   onNotice: (text: string, tone?: 'info' | 'warn' | 'good') => void;
   onScrollBanner?: (event: ScrollBannerEvent) => void;
+  onTowerBadgesFrame?: (badges: TowerOverlayMetric[]) => void;
 }
 
 const DEFAULT_CAM_POS = new THREE.Vector3(-4, 24, 29);
@@ -217,6 +219,7 @@ export class GameEngine {
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
+  private readonly badgeProjVec = new THREE.Vector3();
   private readonly keysPressed = new Set<string>();
 
   // Visual overlays in 3D space
@@ -1889,7 +1892,66 @@ export class GameEngine {
 
     this.effects.update(simDt > 0 ? simDt : rawDt * 0.3, this.totalElapsed);
     this.renderer.render(this.scene, this.camera);
+    this.emitTowerBadgesFrame();
   };
+
+  private emitTowerBadgesFrame(): void {
+    const cb = this.callbacks.onTowerBadgesFrame;
+    if (!cb) return;
+    if (this.towers.length === 0) {
+      cb([]);
+      return;
+    }
+
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    const items: TowerOverlayMetric[] = [];
+
+    for (const t of this.towers) {
+      const crownHeight =
+        t.type === 'archer'
+          ? 5.05
+          : t.type === 'lightning'
+            ? 5.25
+            : t.type === 'frost'
+              ? 4.65
+              : t.type === 'bagua'
+                ? 4.55
+                : t.type === 'furnace'
+                  ? 4.35
+                  : 4.15;
+      this.badgeProjVec.set(
+        t.pad.position.x,
+        t.pad.position.y + crownHeight,
+        t.pad.position.z
+      );
+      this.badgeProjVec.project(this.camera);
+
+      const inFront =
+        this.badgeProjVec.z >= -1 &&
+        this.badgeProjVec.z <= 1 &&
+        this.badgeProjVec.x >= -1.08 &&
+        this.badgeProjVec.x <= 1.08 &&
+        this.badgeProjVec.y >= -1.08 &&
+        this.badgeProjVec.y <= 1.08;
+
+      const screenX = (this.badgeProjVec.x * 0.5 + 0.5) * w;
+      const screenY = (-this.badgeProjVec.y * 0.5 + 0.5) * h;
+
+      items.push({
+        id: t.id,
+        type: t.type,
+        kills: t.kills,
+        damageDealt: Math.round(t.damageDealt),
+        buffedAlliesCount: t.type === 'bagua' ? this.countBuffedAllies(t) : 0,
+        screenX,
+        screenY,
+        visible: inFront,
+      });
+    }
+
+    cb(items);
+  }
 
   private applyAtmosphereToScene(): void {
     const a = this.currentAtmo;

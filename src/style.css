@@ -1805,6 +1805,89 @@ body,
   font-size: 11px;
 }
 
+/* ---- Per-Tower Real-Time Kill & Damage Floating Badges (#17) ---- */
+
+.tower-badges-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 8;
+}
+
+.tower-stat-badge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: rgba(248, 242, 230, 0.88);
+  border: 1px solid rgba(38, 42, 46, 0.34);
+  box-shadow: 0 2px 8px rgba(18, 20, 24, 0.2);
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.tower-stat-badge.bagua {
+  background: rgba(235, 246, 242, 0.9);
+  border-color: rgba(52, 108, 96, 0.42);
+  color: #285a4f;
+}
+
+.tower-stat-badge.pop {
+  animation: badgeKillPop 0.28s ease-out;
+}
+
+@keyframes badgeKillPop {
+  0% {
+    filter: brightness(1.18);
+    border-color: var(--cinnabar);
+  }
+  100% {
+    filter: brightness(1);
+  }
+}
+
+.tbadge-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+}
+
+.tbadge-part.kill {
+  color: var(--cinnabar);
+}
+
+.tbadge-part.dmg {
+  color: var(--ink-deep);
+}
+
+.tbadge-ico {
+  width: 11px;
+  height: 11px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.tbadge-ico.dmg {
+  color: #c86224;
+}
+
+.tbadge-sep {
+  width: 1px;
+  height: 9px;
+  background: rgba(38, 42, 46, 0.22);
+}
+
 /* ---- Boss HP Banner (#2) & Active Stratagems Dock (#4) ---- */
 
 .boss-bar {

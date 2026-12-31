@@ -14,6 +14,7 @@ import {
   StratagemId,
   TOWER_CONFIGS,
   TargetMode,
+  TowerOverlayMetric,
   TowerType,
 } from '../game/types';
 import { toChineseNumeral } from '../game/waveRules';
@@ -37,11 +38,37 @@ const TARGET_MODE_LABELS: Record<TargetMode, string> = {
   closest: '最近',
 };
 
+const KILL_ICON_SVG = `<svg class="tbadge-ico kill" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 2.4L9.2 6.8l1.2 1.2-1 1-1.2-1.2-3.4 3.4-1.4.4.4-1.4 3.4-3.4-1.2-1.2 1-1 1.2 1.2 4.4-4.4 1.2-.2-.2 1.2z" fill="currentColor"/><path d="M2.4 2.4l4.4 4.4-1.1 1.1L2.6 4.8 2.4 2.4zm7.4 7.4l3.8 3.8-1.2.2-3.7-2.9 1.1-1.1z" fill="currentColor" opacity="0.72"/></svg>`;
+
+const DMG_ICON_SVG = `<svg class="tbadge-ico dmg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8.7 1.6c.4 2.2-.8 3.6-1.8 4.6-.7.7-1.1 1.4-1.1 2.3 0 1 .7 1.8 1.6 2-.3-.6-.2-1.4.4-2.1.6-.7 1.3-1.4 1.4-2.7 1.7 1.2 2.9 3 2.9 5 0 2.4-1.8 4.1-4.1 4.1S3.9 13.1 3.9 10.6c0-2.6 1.8-4.9 3.6-6.9.5-.6 1-1.3 1.2-2.1z" fill="currentColor"/></svg>`;
+
+const AURA_ICON_SVG = `<svg class="tbadge-ico aura" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.7a6.3 6.3 0 0 1 0 12.6 3.15 3.15 0 0 1 0-6.3 3.15 3.15 0 0 0 0-6.3z" fill="currentColor"/><circle cx="8" cy="4.85" r="1" fill="#f7f1e3"/><circle cx="8" cy="11.15" r="1" fill="currentColor"/></svg>`;
+
+function formatCompactNum(n: number): string {
+  const v = Math.max(0, Math.round(n));
+  if (v < 1000) return String(v);
+  if (v < 100000) return `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  if (v < 1000000) return `${Math.round(v / 1000)}k`;
+  return `${(v / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+interface TowerBadgeDomNode {
+  el: HTMLDivElement;
+  type: TowerType;
+  killsEl?: HTMLSpanElement;
+  dmgEl?: HTMLSpanElement;
+  auraEl?: HTMLSpanElement;
+  lastKills: number;
+  lastDmgText: string;
+  lastAuraText: string;
+}
+
 export class HudController {
   private readonly root: HTMLElement;
   private engine: GameEngine | null = null;
   private showCodex = false;
   private showAudioMixer = false;
+  private showTowerBadges = true;
   private dockCollapsed = false;
   private showStageSelect = true;
   private showExitConfirm = false;
@@ -49,6 +76,7 @@ export class HudController {
   private lastPausedState = false;
   private noticeTimer: number | null = null;
   private scrollTimer: number | null = null;
+  private readonly towerBadgeNodes = new Map<string, TowerBadgeDomNode>();
 
   // Cached DOM references
   private atmosphereOverlayEl!: HTMLElement;
@@ -86,6 +114,8 @@ export class HudController {
   private bgmValueEl!: HTMLElement;
   private buildDockEl!: HTMLElement;
   private dockToggleBtn!: HTMLButtonElement;
+  private badgesToggleBtn!: HTMLButtonElement;
+  private towerBadgesLayerEl!: HTMLElement;
   private bossBarEl!: HTMLElement;
   private stratagemButtons!: Record<StratagemId, HTMLButtonElement>;
   private buildButtons!: Record<TowerType, HTMLButtonElement>;
@@ -100,11 +130,115 @@ export class HudController {
 
   constructor(root: HTMLElement) {
     this.root = root;
+    try {
+      const saved = window.localStorage.getItem('ink_td_show_badges');
+      if (saved === '0') this.showTowerBadges = false;
+    } catch {
+      // Ignore storage failures
+    }
     this.renderShell();
+    this.syncBadgesToggleUi();
   }
 
   public bindEngine(engine: GameEngine): void {
     this.engine = engine;
+  }
+
+  public updateTowerBadges(items: TowerOverlayMetric[]): void {
+    const shouldShowLayer = this.showTowerBadges && !this.showStageSelect;
+    this.towerBadgesLayerEl.style.display = shouldShowLayer ? 'block' : 'none';
+    if (!shouldShowLayer) return;
+
+    const aliveIds = new Set<string>();
+    for (const item of items) {
+      aliveIds.add(item.id);
+      let node = this.towerBadgeNodes.get(item.id);
+      if (!node || node.type !== item.type) {
+        if (node) node.el.remove();
+        node = this.createTowerBadgeNode(item.type);
+        this.towerBadgesLayerEl.appendChild(node.el);
+        this.towerBadgeNodes.set(item.id, node);
+      }
+
+      if (!item.visible) {
+        node.el.style.display = 'none';
+        continue;
+      }
+
+      node.el.style.display = 'inline-flex';
+      node.el.style.transform = `translate3d(${Math.round(item.screenX)}px, ${Math.round(item.screenY)}px, 0) translate(-50%, -100%)`;
+
+      if (item.type === 'bagua') {
+        const auraText = `${item.buffedAlliesCount}塔`;
+        if (node.auraEl && node.lastAuraText !== auraText) {
+          node.auraEl.textContent = auraText;
+          node.lastAuraText = auraText;
+        }
+      } else {
+        if (node.killsEl && node.lastKills !== item.kills) {
+          const increased = item.kills > node.lastKills && node.lastKills >= 0;
+          node.killsEl.textContent = String(item.kills);
+          node.lastKills = item.kills;
+          if (increased) {
+            node.el.classList.remove('pop');
+            void node.el.offsetWidth;
+            node.el.classList.add('pop');
+          }
+        }
+        const dmgText = formatCompactNum(item.damageDealt);
+        if (node.dmgEl && node.lastDmgText !== dmgText) {
+          node.dmgEl.textContent = dmgText;
+          node.lastDmgText = dmgText;
+        }
+      }
+    }
+
+    // Remove DOM elements for sold / cleared towers
+    for (const [id, node] of this.towerBadgeNodes) {
+      if (!aliveIds.has(id)) {
+        node.el.remove();
+        this.towerBadgeNodes.delete(id);
+      }
+    }
+  }
+
+  private createTowerBadgeNode(type: TowerType): TowerBadgeDomNode {
+    const el = document.createElement('div');
+    el.className = `tower-stat-badge ${type}`;
+    if (type === 'bagua') {
+      el.innerHTML = `<span class="tbadge-part aura">${AURA_ICON_SVG}<span data-role="aura">0塔</span></span>`;
+      const auraEl = el.querySelector('[data-role="aura"]') as HTMLSpanElement;
+      return {
+        el,
+        type,
+        auraEl,
+        lastKills: -1,
+        lastDmgText: '',
+        lastAuraText: '0塔',
+      };
+    }
+
+    el.innerHTML = `
+      <span class="tbadge-part kill">${KILL_ICON_SVG}<span data-role="kills">0</span></span>
+      <span class="tbadge-sep" aria-hidden="true"></span>
+      <span class="tbadge-part dmg">${DMG_ICON_SVG}<span data-role="dmg">0</span></span>
+    `;
+    const killsEl = el.querySelector('[data-role="kills"]') as HTMLSpanElement;
+    const dmgEl = el.querySelector('[data-role="dmg"]') as HTMLSpanElement;
+    return {
+      el,
+      type,
+      killsEl,
+      dmgEl,
+      lastKills: 0,
+      lastDmgText: '0',
+      lastAuraText: '',
+    };
+  }
+
+  private syncBadgesToggleUi(): void {
+    this.badgesToggleBtn.classList.toggle('active', this.showTowerBadges);
+    this.badgesToggleBtn.textContent = this.showTowerBadges ? '战标开' : '战标关';
   }
 
   public showNotice(text: string, tone: 'info' | 'warn' | 'good' = 'info'): void {
@@ -637,6 +771,8 @@ export class HudController {
         <div class="ink-vignette"></div>
       </div>
 
+      <div class="tower-badges-layer" data-ref="towerBadgesLayer" aria-hidden="true"></div>
+
       <div class="scroll-banner" data-ref="scrollBanner" data-tone="atmosphere">
         <div class="scroll-roller left"></div>
         <div class="scroll-canvas">
@@ -687,6 +823,7 @@ export class HudController {
           <button class="ink-btn" data-ref="quality" title="切换高画质 / 流畅模式">高画质</button>
           <button class="ink-btn" data-action="resetCam" title="快捷键 R">重置视角</button>
           <button class="ink-btn" data-ref="audioMixerBtn" data-action="toggleAudioMixer" title="独立调节古风背景音乐与战斗音效音量">音律</button>
+          <button class="ink-btn active" data-ref="badgesToggleBtn" data-action="toggleBadges" title="显示/隐藏每座防御塔头顶的斩杀与伤害浮标">战标开</button>
           <button class="ink-btn" data-action="toggleCodex">图鉴</button>
           <span class="hud-ctrl-sep" aria-hidden="true"></span>
           <button class="ink-btn exit-stage-btn" data-ref="exitBtn" data-action="requestExit" title="退出当前关卡并返回选关首页">退出</button>
@@ -849,6 +986,8 @@ export class HudController {
     this.bgmValueEl = this.q('[data-ref="bgmPct"]');
     this.buildDockEl = this.q('[data-ref="buildDock"]');
     this.dockToggleBtn = this.q('[data-ref="dockToggle"]') as HTMLButtonElement;
+    this.badgesToggleBtn = this.q('[data-ref="badgesToggleBtn"]') as HTMLButtonElement;
+    this.towerBadgesLayerEl = this.q('[data-ref="towerBadgesLayer"]');
     this.bossBarEl = this.q('[data-ref="bossBar"]');
     this.stratagemButtons = {
       ink_rain: this.q('[data-ref="strat-ink_rain"]') as HTMLButtonElement,
@@ -971,6 +1110,19 @@ export class HudController {
         this.showAudioMixer = !this.showAudioMixer;
         this.audioPopoverEl.classList.toggle('visible', this.showAudioMixer);
         this.audioMixerBtn.classList.toggle('active', this.showAudioMixer);
+      } else if (action === 'toggleBadges') {
+        this.showTowerBadges = !this.showTowerBadges;
+        try {
+          window.localStorage.setItem(
+            'ink_td_show_badges',
+            this.showTowerBadges ? '1' : '0'
+          );
+        } catch {
+          // Ignore storage failures
+        }
+        this.syncBadgesToggleUi();
+        this.towerBadgesLayerEl.style.display =
+          this.showTowerBadges && !this.showStageSelect ? 'block' : 'none';
       } else if (action === 'toggleDock') {
         this.dockCollapsed = !this.dockCollapsed;
         this.buildDockEl.classList.toggle('collapsed', this.dockCollapsed);
