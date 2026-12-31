@@ -30,6 +30,7 @@ const TOWER_ORDER: readonly TowerType[] = [
 
 const TARGET_MODE_LABELS: Record<TargetMode, string> = {
   smart_frost: '未冻',
+  smart_burn: '未燃',
   first: '最前',
   strongest: '高血',
   weakest: '残血',
@@ -455,17 +456,24 @@ export class HudController {
       const effRate = tower.stats.fireRate * (1 + tower.auraBuff.rateBonus);
       const effRange = tower.stats.range * (1 + tower.auraBuff.rangeBonus);
 
+      let extraStatsHtml = '';
       let thirdStatHtml: string;
       if (tower.type === 'archer') {
         thirdStatHtml = `<div><span>齐射</span><strong>${tower.stats.projectileCount} 箭</strong></div>`;
       } else if (tower.type === 'frost') {
         const pct = Math.round((tower.stats.slowFactor ?? 0.32) * 100);
-        thirdStatHtml = `<div><span>寒霜减速</span><strong>-${pct}%</strong></div>`;
+        const dur = (tower.stats.slowDuration ?? 2.4).toFixed(1);
+        thirdStatHtml = `<div><span>寒霜减速</span><strong>-${pct}% (${dur}秒)</strong></div>`;
       } else if (tower.type === 'lightning') {
         thirdStatHtml = `<div><span>连锁</span><strong>${tower.stats.chainCount ?? 2} 目标</strong></div>`;
       } else if (tower.type === 'furnace') {
         const pctHp = ((tower.stats.burnPercentHp ?? 0.018) * 100).toFixed(1);
+        const burnDur = (tower.stats.burnDuration ?? 3.5).toFixed(1);
         thirdStatHtml = `<div><span>业火灼烧</span><strong>${Math.round((tower.stats.burnDps ?? 14) * (1 + tower.auraBuff.damageBonus))}+${pctHp}%/s</strong></div>`;
+        extraStatsHtml = `
+          <div><span>灼烧时长</span><strong>${burnDur}秒（刷新）</strong></div>
+          <div><span>溅射半径</span><strong>${tower.stats.splashRadius.toFixed(1)}</strong></div>
+        `;
       } else {
         thirdStatHtml = `<div><span>爆炸范围</span><strong>${tower.stats.splashRadius.toFixed(1)}</strong></div>`;
       }
@@ -475,13 +483,16 @@ export class HudController {
         <div><span>攻速</span><strong>${effRate.toFixed(2)}/秒</strong></div>
         ${thirdStatHtml}
         <div><span>射程</span><strong>${effRange.toFixed(1)}</strong></div>
+        ${extraStatsHtml}
       `;
     }
 
     const modeOptions: TargetMode[] =
       tower.type === 'frost'
         ? ['smart_frost', 'first', 'strongest', 'weakest', 'closest']
-        : ['first', 'strongest', 'weakest', 'closest'];
+        : tower.type === 'furnace'
+          ? ['smart_burn', 'first', 'strongest', 'weakest', 'closest']
+          : ['first', 'strongest', 'weakest', 'closest'];
     const targetModeHtml =
       tower.type === 'bagua'
         ? ''

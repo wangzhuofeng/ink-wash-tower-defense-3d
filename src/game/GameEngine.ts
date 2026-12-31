@@ -1656,7 +1656,12 @@ export class GameEngine {
     hitMesh.userData = { kind: 'tower', towerId: id };
     visual.root.add(hitMesh);
 
-    const defaultMode: TargetMode = type === 'frost' ? 'smart_frost' : 'first';
+    const defaultMode: TargetMode =
+      type === 'frost'
+        ? 'smart_frost'
+        : type === 'furnace'
+          ? 'smart_burn'
+          : 'first';
     const tower: TowerEntity = {
       id,
       pad,
@@ -2568,12 +2573,13 @@ export class GameEngine {
       return true;
     };
 
-    if (tower.targetMode === 'smart_frost') {
-      let bestUnchilled: EnemyEntity | null = null;
-      let bestUnchilledProgress = -1;
-      let bestSoonestThaw: EnemyEntity | null = null;
-      let lowestChillTime = Infinity;
-      let soonestThawProgress = -1;
+    if (tower.targetMode === 'smart_frost' || tower.targetMode === 'smart_burn') {
+      const isBurnMode = tower.targetMode === 'smart_burn';
+      let bestUntagged: EnemyEntity | null = null;
+      let bestUntaggedProgress = -1;
+      let bestSoonestExpire: EnemyEntity | null = null;
+      let lowestRemainTime = Infinity;
+      let soonestExpireProgress = -1;
 
       for (const e of this.enemies) {
         if (!canHitEnemy(e)) continue;
@@ -2581,30 +2587,32 @@ export class GameEngine {
         const dz = e.visual.root.position.z - tz;
         if (dx * dx + dz * dz > rangeSq) continue;
 
-        const hasIncomingFrost = this.projectiles.some(
-          (p) => p.kind === 'frost' && p.targetEnemy === e
+        const hasIncoming = this.projectiles.some(
+          (p) =>
+            p.kind === (isBurnMode ? 'fire' : 'frost') && p.targetEnemy === e
         );
-        const isEffectivelyChilled = e.chillTimer > 0 || hasIncomingFrost;
+        const timer = isBurnMode ? e.burnTimer : e.chillTimer;
+        const isEffectivelyTagged = timer > 0 || hasIncoming;
 
-        if (!isEffectivelyChilled) {
-          if (e.totalProgress > bestUnchilledProgress) {
-            bestUnchilledProgress = e.totalProgress;
-            bestUnchilled = e;
+        if (!isEffectivelyTagged) {
+          if (e.totalProgress > bestUntaggedProgress) {
+            bestUntaggedProgress = e.totalProgress;
+            bestUntagged = e;
           }
         } else {
-          const effectiveRemaining = e.chillTimer > 0 ? e.chillTimer : 99;
+          const effectiveRemaining = timer > 0 ? timer : 99;
           if (
-            effectiveRemaining < lowestChillTime - 0.05 ||
-            (Math.abs(effectiveRemaining - lowestChillTime) <= 0.05 &&
-              e.totalProgress > soonestThawProgress)
+            effectiveRemaining < lowestRemainTime - 0.05 ||
+            (Math.abs(effectiveRemaining - lowestRemainTime) <= 0.05 &&
+              e.totalProgress > soonestExpireProgress)
           ) {
-            lowestChillTime = effectiveRemaining;
-            soonestThawProgress = e.totalProgress;
-            bestSoonestThaw = e;
+            lowestRemainTime = effectiveRemaining;
+            soonestExpireProgress = e.totalProgress;
+            bestSoonestExpire = e;
           }
         }
       }
-      return bestUnchilled ?? bestSoonestThaw;
+      return bestUntagged ?? bestSoonestExpire;
     }
 
     let bestTarget: EnemyEntity | null = null;
