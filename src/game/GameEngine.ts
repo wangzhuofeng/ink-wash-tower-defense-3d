@@ -17,7 +17,7 @@ import {
   createFrostShardMesh,
 } from './effects';
 import { INK_PALETTE } from './inkMaterials';
-import { MAP_DEFINITIONS } from './maps';
+import { MAP_DEFINITIONS, MAP_ORDER } from './maps';
 import { createChibiEnvironment } from './models/chibiEnvironment';
 import { createDunhuangEnvironment } from './models/dunhuangEnvironment';
 import { EnvironmentHandles, createInkEnvironment } from './models/environment';
@@ -183,6 +183,7 @@ const BLEED_SPEED_MULTIPLIER = 0.65; // 35% movement slowdown while bleeding
 const BLEED_DPS_RATIO = 0.025; // 2.5% maxHp/sec gentle bleeding damage
 const AUTOSAVE_STORAGE_KEY = 'ink_td_autosave_v1';
 const LEADERBOARD_STORAGE_KEY = 'ink_td_leaderboard_v1';
+const BEST_WAVES_STORAGE_KEY = 'ink_td_best_waves_v2';
 const ALL_TOWER_TYPES: readonly TowerType[] = [
   'archer',
   'frost',
@@ -249,6 +250,7 @@ export class GameEngine {
   private waveNumber = 1; // 1-based current/next wave
   private wavesCleared = 0;
   private bestWave = 0;
+  private bestWaveRecords: Record<string, number> = {};
   private currentWaveDef: WaveDefinition = generateWaveDefinition(1, 'normal');
   private waveActive = false;
   private waveElapsed = 0;
@@ -432,12 +434,13 @@ export class GameEngine {
     this.ghostGroup.visible = false;
     this.scene.add(this.ghostGroup);
 
-    // 8. Load persisted difficulty, best wave & autosave record, bind listeners & start loop
+    // 8. Load persisted difficulty, per-stage best wave records & autosave, bind listeners & start loop
     this.difficulty = this.loadDifficulty();
     this.gold = DIFFICULTY_CONFIGS[this.difficulty].initialGold;
     this.currentWaveDef = generateWaveDefinition(1, this.difficulty);
-    this.bestWave = this.loadBestWave();
     this.savedRun = this.loadAutosave();
+    this.bestWaveRecords = this.loadBestWaveRecords();
+    this.syncCurrentBestWave();
     this.syncMusicState();
     this.bindEvents();
     this.emitState();
@@ -661,6 +664,7 @@ export class GameEngine {
       );
     }
 
+    this.syncCurrentBestWave();
     this.syncActiveAtmosphere(false);
     this.syncMusicState();
     this.updateSelectionVisuals();
@@ -703,21 +707,79 @@ export class GameEngine {
     }
   }
 
-  private loadBestWave(): number {
+  private getBestWaveKey(mapId: MapId, difficulty: DifficultyId): string {
+    return `${mapId}:${difficulty}`;
+  }
+
+  private loadBestWaveRecords(): Record<string, number> {
+    const records: Record<string, number> = {};
+    let loadedV2 = false;
     try {
-      const raw = window.localStorage.getItem('ink_td_best_wave');
-      const parsed = raw ? parseInt(raw, 10) : 0;
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+      const raw = window.localStorage.getItem(BEST_WAVES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+              records[k] = Math.floor(v);
+            }
+          }
+          loadedV2 = true;
+        }
+      }
     } catch {
-      return 0;
+      // Ignore storage failures
     }
+
+    // One-time backfill from existing per-map leaderboard entries & active autosave (never copies a global number to unplayed maps!)
+    if (!loadedV2) {
+      for (const row of this.loadLeaderboard()) {
+        if (row.wavesCleared > 0 && MAP_DEFINITIONS[row.mapId]) {
+          const key = this.getBestWaveKey(row.mapId, row.difficulty);
+          records[key] = Math.max(records[key] ?? 0, row.wavesCleared);
+        }
+      }
+      if (this.savedRun && this.savedRun.wavesCleared > 0) {
+        const key = this.getBestWaveKey(
+          this.savedRun.mapId,
+          this.savedRun.difficulty
+        );
+        records[key] = Math.max(records[key] ?? 0, this.savedRun.wavesCleared);
+      }
+      if (Object.keys(records).length > 0) {
+        try {
+          window.localStorage.setItem(
+            BEST_WAVES_STORAGE_KEY,
+            JSON.stringify(records)
+          );
+        } catch {
+          // Ignore storage failures
+        }
+      }
+    }
+
+    return records;
+  }
+
+  private syncCurrentBestWave(): void {
+    const key = this.getBestWaveKey(this.mapId, this.difficulty);
+    this.bestWave = this.bestWaveRecords[key] ?? 0;
   }
 
   private saveBestWave(wave: number): void {
-    if (wave <= this.bestWave) return;
+    const key = this.getBestWaveKey(this.mapId, this.difficulty);
+    const prev = this.bestWaveRecords[key] ?? 0;
+    if (wave <= prev) {
+      this.bestWave = prev;
+      return;
+    }
+    this.bestWaveRecords[key] = wave;
     this.bestWave = wave;
     try {
-      window.localStorage.setItem('ink_td_best_wave', String(wave));
+      window.localStorage.setItem(
+        BEST_WAVES_STORAGE_KEY,
+        JSON.stringify(this.bestWaveRecords)
+      );
     } catch {
       // Ignore storage failures in restricted contexts
     }
@@ -1227,6 +1289,7 @@ export class GameEngine {
     if (nextDiff === this.difficulty) return;
     this.difficulty = nextDiff;
     this.saveDifficulty(nextDiff);
+    this.syncCurrentBestWave();
     const cfg = DIFFICULTY_CONFIGS[nextDiff];
 
     // Difficulty is selected on the FrontPage (clean ready state); safely sync starting gold & wave 1
@@ -1277,6 +1340,7 @@ export class GameEngine {
     this.selectedBuildType = 'archer';
     this.hoveredPad = null;
 
+    this.syncCurrentBestWave();
     this.syncActiveAtmosphere(false);
     this.syncMusicState();
     this.updateSelectionVisuals();
@@ -3215,6 +3279,13 @@ export class GameEngine {
 
   private emitState(): void {
     this.updateSelectionVisuals();
+    const bestWavesByMap: Partial<Record<MapId, number>> = {};
+    for (const id of MAP_ORDER) {
+      const val =
+        this.bestWaveRecords[this.getBestWaveKey(id, this.difficulty)] ?? 0;
+      if (val > 0) bestWavesByMap[id] = val;
+    }
+
     this.callbacks.onStateChange({
       gold: this.gold,
       lives: this.lives,
@@ -3222,6 +3293,7 @@ export class GameEngine {
       waveNumber: this.waveNumber,
       wavesCleared: this.wavesCleared,
       bestWave: this.bestWave,
+      bestWavesByMap,
       currentWave: this.currentWaveDef,
       waveActive: this.waveActive,
       autoWave: this.autoWave,

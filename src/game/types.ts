@@ -504,6 +504,7 @@ export interface GameSnapshot {
   waveNumber: number; // 1-based current/next wave
   wavesCleared: number;
   bestWave: number;
+  bestWavesByMap: Partial<Record<MapId, number>>;
   currentWave: WaveDefinition;
   waveActive: boolean;
   autoWave: boolean;

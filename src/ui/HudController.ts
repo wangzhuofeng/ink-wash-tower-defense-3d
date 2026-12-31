@@ -278,7 +278,7 @@ export class HudController {
     this.livesEl.textContent = `${state.lives} / ${state.maxLives}`;
     this.waveEl.textContent = `第 ${state.waveNumber} 波`;
     this.bestWaveEl.textContent =
-      state.bestWave > 0 ? `纪录 ${state.bestWave} 波` : '无尽模式';
+      state.bestWave > 0 ? `本关纪录 ${state.bestWave} 波` : '本关无纪录';
 
     const scaleTag =
       wave.hpMultiplier > 1
@@ -345,6 +345,19 @@ export class HudController {
           'active',
           el.dataset.selectDifficulty === state.difficulty
         );
+      });
+    this.stageSelectBackdropEl
+      .querySelectorAll<HTMLElement>('[data-record-map]')
+      .forEach((el) => {
+        const id = el.dataset.recordMap as MapId | undefined;
+        const best = id ? (state.bestWavesByMap[id] ?? 0) : 0;
+        if (best > 0) {
+          el.textContent = `纪录 ${best} 波`;
+          el.classList.add('visible');
+        } else {
+          el.textContent = '';
+          el.classList.remove('visible');
+        }
       });
 
     const atmoPreset = ATMOSPHERE_PRESETS[state.activeAtmosphere];
@@ -483,9 +496,9 @@ export class HudController {
       this.modalTitleEl.textContent = '关隘失守 · 山河复盘';
       const recordNote =
         state.wavesCleared > 0 && state.wavesCleared >= state.bestWave
-          ? `（刷新最高纪录：守住 ${state.wavesCleared} 波！）`
+          ? `（刷新本关最高纪录：守住 ${state.wavesCleared} 波！）`
           : state.bestWave > 0
-            ? `（历史最高：守住 ${state.bestWave} 波）`
+            ? `（本关历史最高：守住 ${state.bestWave} 波）`
             : '';
       this.modalBodyEl.textContent = `妖潮于第 ${state.waveNumber} 波攻破城门，本局（${mapDef.name} · ${diffCfg.name}）共守住 ${state.wavesCleared} 波、斩妖 ${state.kills} 只${recordNote}。`;
 
@@ -729,6 +742,7 @@ export class HudController {
               <h3 class="stage-vertical-title">${m.name}</h3>
             </div>
             <span class="stage-atmo-pill">${atmo.name}</span>
+            <span class="stage-record-badge" data-record-map="${id}"></span>
           </div>
           <div class="stage-body">
             <div class="stage-meta-row">

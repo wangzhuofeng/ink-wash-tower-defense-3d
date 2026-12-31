@@ -1121,6 +1121,28 @@ body,
   pointer-events: none;
 }
 
+.stage-record-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: none;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(184, 58, 40, 0.9);
+  border: 1px solid rgba(255, 240, 214, 0.55);
+  color: #fff6e6;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  box-shadow: 0 2px 8px rgba(14, 16, 20, 0.3);
+  pointer-events: none;
+}
+
+.stage-record-badge.visible {
+  display: inline-flex;
+  align-items: center;
+}
+
 .stage-body {
   display: flex;
   flex-direction: column;
